@@ -146,8 +146,10 @@ huggingface-cli download Systran/faster-whisper-base.en --local-dir models/base.
 
 - 句子切分：句末标点（`. ! ? …`）优先，其次静音停顿 > 0.45s；
 - 单条上限 2 行 × 42 字符，超出按标点 > 停顿 > 并列连词 > 均衡位置顺序打分切分；
-- 禁止在虚词前断行：硬虚词（冠词/介词/助动词）重罚，软虚词（从句引导词）轻罚；
-  行尾悬空 `... and` 同样重罚；
+- 禁止在虚词前断行：行内折行的第二行绝不以硬虚词（冠词/介词/助动词）开头，
+  条首发 `and`/`but` 等并列连词按字幕惯例放宽；行尾悬空 `... and` 重罚；
+- 折行有硬约束：两行都不得超过 42 字符，且**不丢词**——装不下时宁可拆成两条字幕，
+  绝不截断文本（有专门回归测试）；
 - CPS（字符/秒）上限 20，不足时优先向后吃掉间隙，而不是压缩文本；
 - 碎片合并：<3 词或 <0.9s 的条目并入相邻条目；
 - 时间轴单调不重叠，并裁剪到媒体时长内。
@@ -175,7 +177,7 @@ huggingface-cli download Systran/faster-whisper-base.en --local-dir models/base.
 ## 9. 测试
 
 ```bash
-pytest                     # 87 passed
+pytest                     # 89 passed
 SUBMATE_SLOW=1 pytest tests/test_long_hour.py -q -s   # 1 小时音频压测
 ```
 

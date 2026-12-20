@@ -153,6 +153,12 @@ def build_units(words: Sequence[Dict[str, Any]], pause_threshold: float = 0.45
     return units
 
 
+def cue_head_penalty(token: str) -> float:
+    """条级断句对虚词开头的容忍度高于折行（字幕以 and/but 开头可接受）。"""
+    level = function_level(token)
+    return -1.5 if level == 2 else (-0.3 if level == 1 else 0.0)
+
+
 def _split_score(words: Sequence[Dict[str, Any]], i: int, max_chars: int,
                  max_cps: float) -> Optional[float]:
     """给 "在第 i 个词后断" 打分，None 表示不可选。"""
@@ -175,51 +181,68 @@ def _split_score(words: Sequence[Dict[str, Any]], i: int, max_chars: int,
     head = _first_alpha(right[0]["word"])
     if head in CONJUNCTIONS:
         score += 1.5
-    score += head_penalty(right[0]["word"])   # 禁止在虚词前断
-    score += tail_penalty(left[-1]["word"])   # 禁止行尾悬空虚词
-    score -= abs(left_len - max_chars * 0.7) / max_chars * 2.0
+    score += cue_head_penalty(right[0]["word"])  # 尽量避免在虚词前断
+    score += tail_penalty(left[-1]["word"])      # 避免行尾悬空虚词
+    score -= abs(left_len - max_chars * 0.55) / max_chars * 2.0
+    left_cps = cps(left_text, duration)
+    if left_cps > max_cps:
+        score -= (left_cps - max_cps) / max_cps * 3.0
+    return score
     left_cps = cps(left_text, duration)
     if left_cps > max_cps:
         score -= (left_cps - max_cps) / max_cps * 3.0
     return score
 
 
+def _wrappable(text: str, max_chars: int, max_lines: int = 2) -> bool:
+    """判断一段文本能否在 max_lines 行、每行 max_chars 内摆下（不丢字）。"""
+    lines = wrap_lines(text, max_chars, max_lines)
+    return len(lines) > 1 and all(char_count(line) <= max_chars for line in lines)
+
+
 def split_cue_words(words: Sequence[Dict[str, Any]], max_chars: int,
-                    max_cps: float) -> List[List[Dict[str, Any]]]:
-    """把过长单元递归切成若干条 ≤max_chars 的字幕词组。"""
+                    max_lines: int, max_cps: float) -> List[List[Dict[str, Any]]]:
+    """把过长单元递归切成若干条 "≤max_lines 行 × ≤max_chars" 的字幕词组。"""
+    budget = max_chars * max_lines
     text = join_words(words)
     if char_count(text) <= max_chars or len(words) < 2:
         return [list(words)]
+    if char_count(text) <= budget and _wrappable(text, max_chars, max_lines):
+        return [list(words)]
     best_i, best_score = None, None
     for i in range(len(words) - 1):
-        score = _split_score(words, i, max_chars, max_cps)
+        score = _split_score(words, i, budget, max_cps)
         if score is not None and (best_score is None or score > best_score):
             best_i, best_score = i, score
     if best_i is None:
         # 没有合规位置（例如单个超长词）：按能容纳的最长前缀硬切
         acc: List[Dict[str, Any]] = []
         for w in words:
-            if acc and char_count(join_words(acc + [w])) > max_chars:
+            if acc and char_count(join_words(acc + [w])) > budget:
                 break
             acc.append(w)
         best_i = max(0, len(acc) - 1)
-    return split_cue_words(words[:best_i + 1], max_chars, max_cps) + \
-        split_cue_words(words[best_i + 1:], max_chars, max_cps)
+    return split_cue_words(words[:best_i + 1], max_chars, max_lines, max_cps) + \
+        split_cue_words(words[best_i + 1:], max_chars, max_lines, max_cps)
 
 
 def wrap_lines(text: str, max_chars: int = 42, max_lines: int = 2) -> List[str]:
-    """把一条字幕文本折成 ≤max_lines 行、每行 ≤max_chars。"""
+    """把一条字幕文本折成 ≤max_lines 行、每行 ≤max_chars。
+
+    两行都装不下时返回单行超宽文本（不截断、不丢字），由校验提示人工处理；
+    调用方（断句管线）已经保证单条 ≤ max_chars*max_lines，正常不会走到该分支。
+    """
     text = " ".join(text.split())
-    if char_count(text) <= max_chars:
+    if char_count(text) <= max_chars or max_lines <= 1:
         return [text]
     tokens = text.split(" ")
     best: Optional[int] = None
     best_score = None
-    budget = max_chars * max_lines
     for i in range(1, len(tokens)):
         first = " ".join(tokens[:i])
         second = " ".join(tokens[i:])
-        if char_count(first) > max_chars:
+        # 硬约束：两行都不能超宽，否则宁可保留整行
+        if char_count(first) > max_chars or char_count(second) > max_chars:
             continue
         score = 0.0
         if first.endswith(tuple(CLAUSE_PUNCT + SENTENCE_END)):
@@ -228,25 +251,11 @@ def wrap_lines(text: str, max_chars: int = 42, max_lines: int = 2) -> List[str]:
         score += tail_penalty(tokens[i - 1])
         # 两行均衡优先于其他次要项
         score -= abs(char_count(first) - char_count(second)) / max_chars * 4.0
-        if char_count(second) > max_chars:
-            score -= (char_count(second) - max_chars) * 0.5
         if best_score is None or score > best_score:
             best, best_score = i, score
     if best is None:
-        # 两行都放不下：截到 budget 内并在词边界收尾
-        cut, acc = 0, 0
-        for idx, tok in enumerate(tokens):
-            if acc + len(tok) + (1 if idx else 0) > budget:
-                break
-            acc += len(tok) + (1 if idx else 0)
-            cut = idx + 1
-        lines = wrap_lines(" ".join(tokens[:cut]), max_chars, max_lines)
-        return lines[:max_lines]
-    lines = [" ".join(tokens[:best]), " ".join(tokens[best:])]
-    if len(lines[1]) > max_chars:
-        rest = wrap_lines(lines[1], max_chars, max_lines - 1)
-        lines = [lines[0]] + rest
-    return [ln for ln in lines if ln][:max_lines]
+        return [text]
+    return [" ".join(tokens[:best]), " ".join(tokens[best:])]
 
 
 def merge_fragments(cues: List[List[Dict[str, Any]]], max_chars: int,
@@ -319,7 +328,7 @@ def segment_words(words: Iterable[Dict[str, Any]], duration: float = 0.0,
     max_cue_chars = max_chars * max_lines
     split: List[List[Dict[str, Any]]] = []
     for unit in cues:
-        split.extend(split_cue_words(unit, max_cue_chars, max_cps))
+        split.extend(split_cue_words(unit, max_chars, max_lines, max_cps))
     split = merge_fragments(split, max_cue_chars, max_cps, pause_threshold)
     items = _finalize(split, max_cps)
     out: List[Dict[str, Any]] = []

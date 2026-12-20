@@ -56,16 +56,20 @@ def test_cue_length_and_line_rules():
 
 
 def test_no_line_starts_with_hard_function_word():
+    """折行的第二行禁止以硬虚词开头；条首允许 and/but 等并列连词（字幕惯例）。"""
     text = (
         "Visitors often ask why the lights are so dim, and the guide explains that "
         "the paper is fragile and needs protection from the light."
     )
     cues = segment_words(mkwords(text, step=0.25), duration=40)
-    hard = {"the", "a", "an", "of", "and", "to", "in", "is", "are", "with"}
+    hard = {"the", "a", "an", "of", "to", "in", "is", "are", "with", "from", "was"}
+    cue_head_ok = {"and", "but", "or", "so", "because", "if", "when", "that"}
     for cue in cues:
-        for line in cue["text"].split("\n"):
-            first = line.split(" ")[0].strip().lower().strip(",")
-            assert first not in hard, (first, cue["text"])
+        lines = cue["text"].split("\n")
+        if len(lines) > 1:
+            assert lines[1].split(" ")[0].strip().lower() not in hard, cue["text"]
+        first = lines[0].split(" ")[0].strip().lower().strip(",")
+        assert first not in (hard - cue_head_ok), (first, cue["text"])
 
 
 def test_wrap_lines_two_lines_balanced():
@@ -120,6 +124,31 @@ def test_function_word_classification():
     assert is_function_word("the")
     assert is_function_word("Because")
     assert not is_function_word("museum")
+
+
+def test_no_words_dropped_or_lines_overflowed():
+    """回归：折行不得吞词，也不得产生超宽行。"""
+    text = (
+        "It holds more than ten thousand objects from all over the world, and the "
+        "collection keeps growing every year."
+    )
+    cues = segment_words(mkwords(text, step=0.4), duration=60)
+    joined = " ".join(" ".join(cue["text"].split("\n")) for cue in cues).split()
+    assert [word for word in text.split() if word not in joined] == []
+    for cue in cues:
+        for line in cue["text"].split("\n"):
+            assert char_count(line) <= 42, line
+
+
+def test_paragraph_kept_intact():
+    text = (
+        "The committee reviewed every proposal that arrived before the deadline and "
+        "decided to postpone the final vote until the spring session next year because "
+        "several members were absent. Visitors often ask why the lights are so dim."
+    )
+    cues = segment_words(mkwords(text, step=0.25), duration=90)
+    joined = " ".join(" ".join(cue["text"].split("\n")) for cue in cues).split()
+    assert joined == text.split()
 
 
 def test_empty_input_returns_empty():
