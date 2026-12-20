@@ -176,6 +176,15 @@ class FakeEngine:
         step = 1.0 / self.words_per_second
         expected = max(1, int(duration * self.words_per_second))
         pause = (self.delay / expected) if self.delay else 0.0
+        emitted = 0
+
+        def chunk_of(batch: List[Dict[str, Any]]) -> Dict[str, Any]:
+            return {
+                "start": batch[0]["start"], "end": batch[-1]["end"],
+                "text": " ".join(w["word"] for w in batch),
+                "words": list(batch),
+            }
+
         i = 0
         while t < duration - 0.05:
             token = tokens_list[i % len(tokens_list)]
@@ -191,20 +200,11 @@ class FakeEngine:
                 else:
                     import time
                     time.sleep(pause)
-            if len(words) % 12 == 0:
-                chunk = words[-12:]
-                text = " ".join(w["word"] for w in chunk)
-                yield {
-                    "start": chunk[0]["start"], "end": chunk[-1]["end"],
-                    "text": text, "words": list(chunk),
-                }
-        if words:
-            chunk = words[-(len(words) % 12 or 12):]
-            text = " ".join(w["word"] for w in chunk)
-            yield {
-                "start": chunk[0]["start"], "end": chunk[-1]["end"],
-                "text": text, "words": list(chunk),
-            }
+            if len(words) - emitted >= 12:
+                yield chunk_of(words[emitted:emitted + 12])
+                emitted += 12
+        if emitted < len(words):
+            yield chunk_of(words[emitted:])
 
 
 def make_engine(model_size: str = "base.en", kind: Optional[str] = None,

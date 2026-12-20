@@ -115,6 +115,21 @@ def test_duplicate_transcribe_conflict(client, audio_factory):
     assert second.status_code == 409
 
 
+def test_fake_engine_words_not_duplicated(env, audio_factory):
+    """假引擎按 12 词分块产出，不能重复吐出已产出的词。"""
+    from submate.core.asr import FakeEngine
+
+    path = audio_factory(20.0, name="fake_engine.wav")
+    segments = list(FakeEngine().transcribe(path))
+    assert len(segments) > 1
+    starts = [word["start"] for seg in segments for word in seg["words"]]
+    assert starts == sorted(starts)
+    assert len(starts) == len(set(starts))
+    for seg in segments:
+        assert seg["end"] > seg["start"]
+        assert seg["text"].strip()
+
+
 def test_settings_persist(client):
     resp = client.put("/api/settings", json={"settings": {"max_cps": "18",
                                                           "max_chars_per_line": "40"}})
