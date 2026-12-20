@@ -177,7 +177,7 @@ huggingface-cli download Systran/faster-whisper-base.en --local-dir models/base.
 ## 9. 测试
 
 ```bash
-pytest                     # 89 passed
+pytest                     # 90 passed（另有 1 个长音频压测默认跳过）
 SUBMATE_SLOW=1 pytest tests/test_long_hour.py -q -s   # 1 小时音频压测
 ```
 
