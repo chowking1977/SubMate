@@ -42,34 +42,11 @@ echo 正在计算模型文件 SHA256，大文件可能要十几秒，请稍等..
 echo.
 
 set "CHK=%TEMP%\submate_opus_check.py"
->"%CHK%" echo import sys, os, json, hashlib, sqlite3
+>>"%CHK%" echo import sys, os, json, hashlib, sqlite3
 >>"%CHK%" echo root = sys.argv[1]
 >>"%CHK%" echo problems = []
 >>"%CHK%" echo def say(tag, msg):
 >>"%CHK%" echo     print("  [" + str(tag) + "] " + str(msg))
->>"%CHK%" echo say("SubMate 目录", root)
->>"%CHK%" echo say("Python 版本", sys.version.split()[0])
->>"%CHK%" echo for name in ("ctranslate2", "sentencepiece"):
->>"%CHK%" echo     try:
->>"%CHK%" echo         mod = __import__(name)
->>"%CHK%" echo         say("OK", name + " 已安装，版本 " + str(getattr(mod, "__version__", "未知")))
->>"%CHK%" echo     except Exception:
->>"%CHK%" echo         say("缺失", name + " 未安装")
->>"%CHK%" echo         problems.append(name + " 未安装")
->>"%CHK%" echo mdir = os.path.join(root, "models", "opus-mt-en-zh-ct2")
->>"%CHK%" echo say("模型目录", mdir)
->>"%CHK%" echo if not os.path.isdir(mdir):
->>"%CHK%" echo     say("缺失", "模型目录不存在")
->>"%CHK%" echo     problems.append("模型目录不存在：" + mdir)
->>"%CHK%" echo need = ["model.bin", "config.json", "shared_vocabulary.json", "source.spm", "target.spm"]
->>"%CHK%" echo for f in need:
->>"%CHK%" echo     p = os.path.join(mdir, f)
->>"%CHK%" echo     if os.path.isfile(p):
->>"%CHK%" echo         size = os.path.getsize(p)
->>"%CHK%" echo         say("OK", f + " 存在，" + str(round(size / 1048576.0, 1)) + " MB")
->>"%CHK%" echo     else:
->>"%CHK%" echo         say("缺失", f)
->>"%CHK%" echo         problems.append("缺少模型文件 " + f)
 >>"%CHK%" echo def sha256_of(path):
 >>"%CHK%" echo     d = hashlib.sha256()
 >>"%CHK%" echo     fh = open(path, "rb")
@@ -80,54 +57,82 @@ set "CHK=%TEMP%\submate_opus_check.py"
 >>"%CHK%" echo         d.update(chunk)
 >>"%CHK%" echo     fh.close()
 >>"%CHK%" echo     return d.hexdigest()
->>"%CHK%" echo mf = os.path.join(mdir, "opus-mt-en-zh.sha256.json")
->>"%CHK%" echo if os.path.isfile(mf):
->>"%CHK%" echo     say("哈希清单", mf)
->>"%CHK%" echo     data = {}
+>>"%CHK%" echo say("SubMate 目录", root)
+>>"%CHK%" echo say("Python 版本", sys.version.split()[0])
+>>"%CHK%" echo for name in ("ctranslate2", "sentencepiece", "huggingface_hub", "transformers", "torch"):
 >>"%CHK%" echo     try:
->>"%CHK%" echo         data = json.load(open(mf, encoding="utf-8"))
+>>"%CHK%" echo         mod = __import__(name)
+>>"%CHK%" echo         say("OK", name + " 已安装，版本 " + str(getattr(mod, "__version__", "未知")))
 >>"%CHK%" echo     except Exception:
->>"%CHK%" echo         say("提示", "哈希清单无法解析，已跳过")
->>"%CHK%" echo     matched = 0
->>"%CHK%" echo     for name in sorted(data.keys()):
->>"%CHK%" echo         p = os.path.join(mdir, name)
->>"%CHK%" echo         if not os.path.isfile(p):
->>"%CHK%" echo             continue
->>"%CHK%" echo         actual = sha256_of(p)
->>"%CHK%" echo         if actual == data[name]:
->>"%CHK%" echo             say("OK", "SHA256 匹配 " + name)
->>"%CHK%" echo             matched = matched + 1
->>"%CHK%" echo         else:
->>"%CHK%" echo             say("不匹配", name + " 实际 " + actual)
->>"%CHK%" echo     if matched == 0:
->>"%CHK%" echo         say("提示", "清单里没有能对上的文件（转换后 config.json 会被重写，属已知情况）")
->>"%CHK%" echo     if "model.bin" not in data:
->>"%CHK%" echo         say("提示", "清单未记录 model.bin，下面给出实际哈希供人工比对")
->>"%CHK%" echo         p = os.path.join(mdir, "model.bin")
+>>"%CHK%" echo         say("缺失", name + " 未安装")
+>>"%CHK%" echo         problems.append(name + " 未安装，请双击「安装翻译依赖.bat」")
+>>"%CHK%" echo print("")
+>>"%CHK%" echo print("== 离线翻译模型（两个方向）==")
+>>"%CHK%" echo DIRS = ("en-zh", "opus-mt-en-zh-ct2", "opus-mt-en-zh.sha256.json"), ("zh-en", "opus-mt-zh-en-ct2", "opus-mt-zh-en.sha256.json")
+>>"%CHK%" echo for direction, folder, manifest in DIRS:
+>>"%CHK%" echo     mdir = os.path.join(root, "models", folder)
+>>"%CHK%" echo     say("模型目录 " + direction, mdir)
+>>"%CHK%" echo     if not os.path.isdir(mdir):
+>>"%CHK%" echo         say("缺失", direction + " 模型目录不存在")
+>>"%CHK%" echo         problems.append(direction + " 模型目录不存在：" + mdir)
+>>"%CHK%" echo         continue
+>>"%CHK%" echo     for f in ("model.bin", "config.json", "shared_vocabulary.json", "source.spm", "target.spm"):
+>>"%CHK%" echo         p = os.path.join(mdir, f)
 >>"%CHK%" echo         if os.path.isfile(p):
->>"%CHK%" echo             say("model.bin SHA256", sha256_of(p))
->>"%CHK%" echo else:
->>"%CHK%" echo     say("提示", "没有 opus-mt-en-zh.sha256.json，可以继续用，只是没有哈希对照")
+>>"%CHK%" echo             say("OK", direction + " " + f + " " + str(round(os.path.getsize(p) / 1048576.0, 1)) + " MB")
+>>"%CHK%" echo         else:
+>>"%CHK%" echo             say("缺失", direction + " 缺少 " + f)
+>>"%CHK%" echo             problems.append(direction + " 缺少模型文件 " + f)
+>>"%CHK%" echo     mf = os.path.join(mdir, manifest)
+>>"%CHK%" echo     if os.path.isfile(mf):
+>>"%CHK%" echo         data = {}
+>>"%CHK%" echo         try:
+>>"%CHK%" echo             data = json.load(open(mf, encoding="utf-8"))
+>>"%CHK%" echo         except Exception:
+>>"%CHK%" echo             say("提示", direction + " 哈希清单无法解析，已跳过")
+>>"%CHK%" echo         bad = 0
+>>"%CHK%" echo         for name in sorted(data.keys()):
+>>"%CHK%" echo             p = os.path.join(mdir, name)
+>>"%CHK%" echo             if not os.path.isfile(p):
+>>"%CHK%" echo                 continue
+>>"%CHK%" echo             if sha256_of(p) != data[name]:
+>>"%CHK%" echo                 bad = bad + 1
+>>"%CHK%" echo                 say("不匹配", direction + " " + name)
+>>"%CHK%" echo         if bad == 0:
+>>"%CHK%" echo             say("OK", direction + " SHA256 全部匹配")
+>>"%CHK%" echo         else:
+>>"%CHK%" echo             problems.append(direction + " 有 " + str(bad) + " 个文件哈希不匹配")
+>>"%CHK%" echo     else:
+>>"%CHK%" echo         say("提示", direction + " 没有 " + manifest + "，可以继续用，只是没有哈希对照")
+>>"%CHK%" echo print("")
+>>"%CHK%" echo print("== Whisper 转写模型 ==")
+>>"%CHK%" echo for folder, label in (("base.en", "英文 base.en"), ("small", "中文多语言 small")):
+>>"%CHK%" echo     wdir = os.path.join(root, "models", folder)
+>>"%CHK%" echo     if os.path.isfile(os.path.join(wdir, "model.bin")):
+>>"%CHK%" echo         say("OK", label + " " + wdir)
+>>"%CHK%" echo     else:
+>>"%CHK%" echo         say("缺失", label + " 未找到 " + wdir)
+>>"%CHK%" echo         problems.append(label + " 模型目录缺失或没有 model.bin：" + wdir)
 >>"%CHK%" echo dbp = os.path.join(root, "data", "submate.db")
 >>"%CHK%" echo if os.path.isfile(dbp):
 >>"%CHK%" echo     say("设置库", dbp)
 >>"%CHK%" echo     try:
 >>"%CHK%" echo         con = sqlite3.connect(dbp)
->>"%CHK%" echo         rows = con.execute("select key, value from settings where key in ('translate_channel', 'opus_ct2_dir', 'online_confirmed')").fetchall()
+>>"%CHK%" echo         rows = con.execute("select key, value from settings where key in (?, ?, ?, ?)", ("translate_channel", "source_lang", "ui_lang", "opus_ct2_dir")).fetchall()
 >>"%CHK%" echo         con.close()
 >>"%CHK%" echo         kv = {}
 >>"%CHK%" echo         for k, v in rows:
 >>"%CHK%" echo             kv[k] = v
 >>"%CHK%" echo             say("设置", k + " = " + str(v))
 >>"%CHK%" echo         if kv.get("translate_channel") != "ct2-opus":
->>"%CHK%" echo             problems.append("设置里的翻译通道不是 ct2-opus（当前 " + str(kv.get("translate_channel")) + "），请到设置页选中后点「保存设置」")
+>>"%CHK%" echo             problems.append("设置里的翻译通道不是 ct2-opus，请到设置页选中后点「保存设置」")
 >>"%CHK%" echo     except Exception:
->>"%CHK%" echo         say("提示", "读取设置库失败（SubMate 正在运行时可能被占用，请关掉服务再试）")
+>>"%CHK%" echo         say("提示", "读取设置库失败，服务运行中可能被占用，关掉服务再试")
 >>"%CHK%" echo else:
->>"%CHK%" echo     say("提示", "还没有 data\\submate.db，启动过一次后才会生成")
+>>"%CHK%" echo     say("提示", "还没有 data 目录下的 submate.db，启动过一次后才会生成")
 >>"%CHK%" echo print("")
 >>"%CHK%" echo if len(problems) == 0:
->>"%CHK%" echo     print("结论：自检通过，可以到设置页选择 ct2-opus，点「保存设置」后回项目点「翻译」。")
+>>"%CHK%" echo     print("结论：自检通过。设置页选 ct2-opus 并保存，项目页点「翻译」即可。")
 >>"%CHK%" echo else:
 >>"%CHK%" echo     print("结论：有 " + str(len(problems)) + " 项需要处理：")
 >>"%CHK%" echo     i = 1

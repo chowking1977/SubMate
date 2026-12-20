@@ -42,9 +42,17 @@ STYLE_EN_ONLY = (
     "Style: EN,Segoe UI,56,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
     "0,0,0,0,100,100,0,0,1,2.4,1.2,2,60,60,52,1"
 )
+# 中文字体：默认 Windows 自带的微软雅黑；没有时可用环境变量
+# SUBMATE_ASS_FONT_ZH="Noto Sans CJK SC" 指定 Linux 常见回退字体。
+ASS_FONT_ZH = os.environ.get("SUBMATE_ASS_FONT_ZH", "Microsoft YaHei")
 STYLE_ZH = (
-    "Style: ZH,Microsoft YaHei,48,&H00F2F2F2,&H000000FF,&H00000000,&H64000000,"
-    "0,0,0,0,100,100,0,0,1,2.4,1.2,8,60,60,30,1"
+    "Style: ZH,%s,48,&H00F2F2F2,&H000000FF,&H00000000,&H64000000,"
+    "0,0,0,0,100,100,0,0,1,2.4,1.2,8,60,60,30,1" % ASS_FONT_ZH
+)
+# 中文为源语言时用这个样式（居下、字号略大）
+STYLE_ZH_SRC = (
+    "Style: ZH_SRC,%s,50,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
+    "0,0,0,0,100,100,0,0,1,2.4,1.2,2,60,60,44,1" % ASS_FONT_ZH
 )
 
 
@@ -65,20 +73,24 @@ def _clean_entries(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def build_srt(segments: List[Dict[str, Any]], bilingual: bool = False,
-              zh_first: bool = False) -> str:
+              zh_first: bool = False, source_lang: str = "en") -> str:
+    """单语/双语 SRT。zh_first 表示“中文行在前”，与中文是源还是译文无关。"""
     blocks: List[str] = []
     index = 0
+    zh_is_source = str(source_lang).lower() == "zh"
     for seg in _clean_entries(segments):
-        en = textutil.srt_clean(seg["text"])
-        zh = textutil.srt_clean(seg["translation"])
-        if not en and not zh:
+        source = textutil.srt_clean(seg["text"])
+        target = textutil.srt_clean(seg["translation"])
+        if not source and not target:
             continue
-        if bilingual and zh:
-            body = "%s\n%s" % (zh, en) if zh_first and en else (
-                "%s\n%s" % (en, zh) if en else zh
-            )
+        if bilingual and target:
+            if zh_first:
+                first, second = (source, target) if zh_is_source else (target, source)
+            else:
+                first, second = (target, source) if zh_is_source else (source, target)
+            body = "%s\n%s" % (first, second)
         else:
-            body = en or zh
+            body = source or target
         index += 1
         blocks.append("%d\n%s --> %s\n%s\n" % (
             index, textutil.srt_time(seg["start"]), textutil.srt_time(seg["end"]), body
@@ -86,38 +98,47 @@ def build_srt(segments: List[Dict[str, Any]], bilingual: bool = False,
     return "\n".join(blocks)
 
 
-def _ass_events(segments: List[Dict[str, Any]], bilingual: bool) -> List[str]:
+def _ass_events(segments: List[Dict[str, Any]], bilingual: bool,
+                source_lang: str = "en") -> List[str]:
     events: List[str] = []
+    zh_is_source = str(source_lang).lower() == "zh"
+    src_style = "ZH_SRC" if zh_is_source else "EN"
+    tgt_style = "EN" if zh_is_source else "ZH"
     for seg in _clean_entries(segments):
-        en = textutil.ass_escape(seg["text"])
-        zh = textutil.ass_escape(seg["translation"])
-        if not en and not zh:
+        source = textutil.ass_escape(seg["text"])
+        target = textutil.ass_escape(seg["translation"])
+        if not source and not target:
             continue
         start, end = textutil.ass_time(seg["start"]), textutil.ass_time(seg["end"])
-        if bilingual and zh:
-            events.append("Dialogue: 0,%s,%s,ZH,,0,0,0,,%s" % (start, end, zh))
-            if en:
-                events.append("Dialogue: 0,%s,%s,EN,,0,0,0,,%s" % (start, end, en))
+        if bilingual and target:
+            events.append("Dialogue: 0,%s,%s,%s,,0,0,0,,%s" % (start, end, src_style, source))
+            events.append("Dialogue: 0,%s,%s,%s,,0,0,0,,%s" % (start, end, tgt_style, target))
         else:
-            body = en or zh
-            events.append("Dialogue: 0,%s,%s,EN,,0,0,0,,%s" % (start, end, body))
+            body = source or target
+            events.append("Dialogue: 0,%s,%s,%s,,0,0,0,,%s" % (start, end, src_style, body))
     return events
 
 
 def build_ass(segments: List[Dict[str, Any]], bilingual: bool = False,
-              title: str = "SubMate") -> str:
-    styles = "%s\n%s" % (STYLE_EN, STYLE_ZH) if bilingual else STYLE_EN_ONLY
+              title: str = "SubMate", source_lang: str = "en") -> str:
+    zh_is_source = str(source_lang).lower() == "zh"
+    if bilingual:
+        styles = "%s\n%s" % (STYLE_EN, STYLE_ZH_SRC if zh_is_source else STYLE_ZH)
+    else:
+        styles = STYLE_ZH_SRC if zh_is_source else STYLE_EN_ONLY
     header = ASS_HEADER.format(title=title.replace("\n", " "), styles=styles)
-    return header + "\n".join(_ass_events(segments, bilingual)) + "\n"
+    return header + "\n".join(_ass_events(segments, bilingual, source_lang)) + "\n"
 
 
-def export_filename(kind: str, base: str) -> str:
+def export_filename(kind: str, base: str, source_lang: str = "en") -> str:
     suffix = {
-        "srt_en": ".en.srt",
-        "ass_en": ".en.ass",
+        "srt_en": ".srt",
+        "ass_en": ".ass",
         "srt_bi": ".bi.srt",
         "ass_bi": ".bi.ass",
     }[kind]
+    if kind in ("srt_en", "ass_en"):
+        suffix = (".zh" if str(source_lang).lower() == "zh" else ".en") + suffix
     return _safe_stem(base) + suffix
 
 
@@ -134,19 +155,23 @@ def export(project: Dict[str, Any], segments: List[Dict[str, Any]], kind: str,
     """写导出文件，返回路径与内容校验信息。"""
     if kind not in KINDS:
         raise ValueError("未知导出类型：%s" % kind)
+    source_lang = str(project.get("source_lang") or "en").lower()
     bilingual = kind.endswith("_bi")
     if kind.startswith("srt"):
-        content = build_srt(segments, bilingual=bilingual, zh_first=zh_first)
+        content = build_srt(segments, bilingual=bilingual, zh_first=zh_first,
+                            source_lang=source_lang)
     else:
-        content = build_ass(segments, bilingual=bilingual,
+        content = build_ass(segments, bilingual=bilingual, source_lang=source_lang,
                             title=str(project.get("name") or "SubMate"))
     target_dir = Path(out_dir) if out_dir else exports_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
-    path = target_dir / export_filename(kind, str(project.get("name") or "subtitle"))
+    path = target_dir / export_filename(kind, str(project.get("name") or "subtitle"),
+                                        source_lang)
     i = 2
     while path.exists():
-        path = target_dir / (Path(export_filename(kind, str(project.get("name")))).stem
-                             + " (%d)" % i + Path(export_filename(kind, "")).suffix)
+        path = target_dir / (Path(export_filename(kind, str(project.get("name")),
+                                                 source_lang)).stem
+                             + " (%d)" % i + Path(export_filename(kind, "", source_lang)).suffix)
         i += 1
     if kind.startswith("srt"):
         path.write_text(BOM + content, encoding="utf-8", newline="\n")

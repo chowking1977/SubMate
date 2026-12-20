@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS projects (
     duration      REAL NOT NULL DEFAULT 0,
     language      TEXT NOT NULL DEFAULT 'en',
     asr_model     TEXT NOT NULL DEFAULT 'base.en',
+    source_lang   TEXT NOT NULL DEFAULT 'en',
     status        TEXT NOT NULL DEFAULT 'new',
     error         TEXT,
     media_hash    TEXT,
@@ -112,6 +113,11 @@ def init_db() -> None:
     with _write_lock:
         conn = get_conn()
         conn.executescript(SCHEMA)
+        # 升级兼容：旧库补 projects.source_lang（默认英文源，不影响已有项目）
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
+        if "source_lang" not in columns:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN source_lang TEXT NOT NULL DEFAULT 'en'")
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings(key, value) VALUES(?,?)", (key, value)
@@ -173,13 +179,15 @@ def create_project(
     duration: float,
     language: str = "en",
     asr_model: str = "base.en",
+    source_lang: str = "en",
 ) -> Dict[str, Any]:
     now = time.time()
     with tx() as conn:
         cur = conn.execute(
             "INSERT INTO projects(name, media_path, duration, language, asr_model,"
-            " status, created_at, updated_at) VALUES(?,?,?,?,?,'new',?,?)",
-            (name, media_path, duration, language, asr_model, now, now),
+            " source_lang, status, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,'new',?,?)",
+            (name, media_path, duration, language, asr_model, source_lang, now, now),
         )
         pid = int(cur.lastrowid)
     return get_project(pid)

@@ -5,7 +5,9 @@ from flask import Blueprint, jsonify
 
 from ..core import db
 from ..core.pipeline import JobManager
-from ..translate import available_channels, ct2_opus, get_translator
+from ..translate import (
+    available_channels, ct2_opus, direction_for, get_translator,
+)
 from .common import error, json_body
 
 bp = Blueprint("translation", __name__)
@@ -28,13 +30,14 @@ def project_translate(pid: int):
     if channel == "openai-compatible" and cfg.get("online_confirmed") != "1":
         return error("在线通道尚未二次确认", 409, needs_confirm=True)
     if channel == "ct2-opus":
-        status = get_translator(channel, cfg).is_ready()
+        direction = direction_for(db.get_project(pid).get("source_lang"))
+        status = get_translator(channel, cfg, direction=direction).is_ready()
         if not status.get("ready"):
             # 未就绪就不入队，直接告诉用户缺什么、去哪里准备
             return error(
-                "离线翻译模型还没准备好：%s" % status.get("detail"),
-                409, needs_setup=True, channel=channel,
-                setup=ct2_opus.setup_status(),
+                "离线翻译模型还没准备好（%s）：%s" % (direction, status.get("detail")),
+                409, needs_setup=True, channel=channel, direction=direction,
+                setup=ct2_opus.setup_status(direction=direction),
             )
     if not db.list_segments(pid):
         return error("项目还没有字幕，请先转写", 409)
@@ -44,7 +47,9 @@ def project_translate(pid: int):
 
 @bp.get("/api/translate/setup")
 def translate_setup_status():
-    return jsonify({"setup": ct2_opus.setup_status()})
+    """两个方向的准备状态；setup 保留为默认方向（en-zh）以兼容旧前端。"""
+    setups = ct2_opus.all_setup_status()
+    return jsonify({"setup": setups["en-zh"], "setups": setups})
 
 
 @bp.post("/api/translate/setup")
@@ -53,18 +58,21 @@ def translate_setup():
     step = str(body.get("step") or "all")
     if step not in ("download", "convert", "all"):
         return error("step 只能是 download / convert / all")
-    status = ct2_opus.setup_status()
+    direction = ct2_opus.normalize_direction(body.get("direction"))
+    status = ct2_opus.setup_status(direction=direction)
     missing = ct2_opus.missing_deps(step)
     if missing:
         # 依赖不齐时提前拦下，避免任务失败后只剩一句“未转换”
         return error(
             "缺少离线翻译依赖：%s。请先运行 %s（转换依赖 torch，约 2 GB）；%s"
-            % ("、".join(missing), ct2_opus.INSTALL_HINT, ct2_opus.MANUAL_HINT),
-            409, needs_deps=True, missing_deps=missing,
+            % ("、".join(missing), ct2_opus.INSTALL_HINT,
+               ct2_opus.manual_hint(direction)),
+            409, needs_deps=True, missing_deps=missing, direction=direction,
             install_hint=ct2_opus.INSTALL_HINT, setup=status,
         )
-    job = JobManager.instance().submit("model-setup", None, {"step": step})
-    return jsonify({"job": job, "setup": status}), 202
+    job = JobManager.instance().submit("model-setup", None,
+                                       {"step": step, "direction": direction})
+    return jsonify({"job": job, "setup": status, "direction": direction}), 202
 
 
 @bp.get("/api/glossary")

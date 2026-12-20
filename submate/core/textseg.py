@@ -351,8 +351,12 @@ def segment_words(words: Iterable[Dict[str, Any]], duration: float = 0.0,
 
 
 def segments_from_asr(segments: Iterable[Dict[str, Any]], duration: float = 0.0,
-                      **kwargs: Any) -> List[Dict[str, Any]]:
-    """ASR 段落 → 字幕：有词时间戳走词级断句，否则退回段落级。"""
+                      lang: str = "en", **kwargs: Any) -> List[Dict[str, Any]]:
+    """ASR 段落 → 字幕：有词时间戳走词级断句，否则退回段落级。
+
+    lang="zh" 时走中文（CJK）规则，英文规则完全不变。
+    """
+    cjk = str(lang or "en").lower() in ("zh", "zh-cn", "cmn", "cjk")
     words: List[Dict[str, Any]] = []
     fallback: List[Dict[str, Any]] = []
     for seg in segments:
@@ -362,11 +366,12 @@ def segments_from_asr(segments: Iterable[Dict[str, Any]], duration: float = 0.0,
         else:
             fallback.append(seg)
     if words:
-        result = segment_words(words, duration, **kwargs)
+        result = segment_words_cjk(words, duration, **kwargs) if cjk else \
+            segment_words(words, duration, **kwargs)
         if result:
             return result
     items = []
-    max_chars = int(kwargs.get("max_chars", 42))
+    max_chars = int(kwargs.get("max_chars", 18 if cjk else 42))
     max_lines = int(kwargs.get("max_lines", 2))
     budget = max_chars * max_lines
     for seg in fallback:
@@ -376,10 +381,11 @@ def segments_from_asr(segments: Iterable[Dict[str, Any]], duration: float = 0.0,
         start, end = float(seg.get("start") or 0), float(seg.get("end") or 0)
         if end <= start:
             end = start + 0.5
-        chunks = _chunk_text(text, budget)
+        chunks = _chunk_text_cjk(text, budget) if cjk else _chunk_text(text, budget)
         span = (end - start) / max(1, len(chunks))
         for i, chunk in enumerate(chunks):
-            lines = wrap_lines(chunk, max_chars, max_lines)
+            lines = wrap_lines_cjk(chunk, max_chars, max_lines) if cjk else \
+                wrap_lines(chunk, max_chars, max_lines)
             chunk_start = start + span * i
             chunk_end = end if i == len(chunks) - 1 else start + span * (i + 1)
             items.append({"start": round(chunk_start, 3), "end": round(chunk_end, 3),
@@ -404,4 +410,248 @@ def _chunk_text(text: str, budget: int) -> List[str]:
             current.append(word)
     if current:
         chunks.append(" ".join(current))
+    return chunks
+
+
+# ------------------------------------------------------------------ 中文（CJK）
+
+CJK_MAX_CHARS = 18          # 每行约 18 个汉字
+CJK_MAX_LINES = 2
+CJK_MAX_CPS = 12.0          # 汉字/秒（建议 9–12）
+CJK_PAUSE = 0.4             # 停顿切分阈值（秒）
+CJK_SENTENCE_END = "。！？；!?;"
+CJK_CLAUSE_PUNCT = "，、；：,;:"
+_TRAIL_QUOTES = "\"'”’)）】」』"
+
+
+def cjk_char_count(text: str) -> int:
+    """中文按字符计数：去掉空白后逐个字符。"""
+    return len(re.sub(r"\s+", "", text or ""))
+
+
+def cjk_cps(text: str, duration: float) -> float:
+    if duration <= 0:
+        return float("inf")
+    return cjk_char_count(text) / duration
+
+
+def _cjk_join(words: Sequence[Dict[str, Any]]) -> str:
+    return "".join(w["word"].strip() for w in words).strip()
+
+
+def _cjk_ends(token: str, marks: str) -> bool:
+    stripped = token.rstrip(_TRAIL_QUOTES)
+    return bool(stripped) and stripped[-1] in marks
+
+
+def build_units_cjk(words: Sequence[Dict[str, Any]],
+                    pause_threshold: float = CJK_PAUSE) -> List[List[Dict[str, Any]]]:
+    """按中文句末/句中标点或 >pause 停顿切成句子单元。"""
+    units: List[List[Dict[str, Any]]] = []
+    current: List[Dict[str, Any]] = []
+    for i, w in enumerate(words):
+        current.append(w)
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        gap = (nxt["start"] - w["end"]) if nxt else 0.0
+        if (_cjk_ends(w["word"], CJK_SENTENCE_END)
+                or _cjk_ends(w["word"], CJK_CLAUSE_PUNCT)
+                or nxt is None or gap > pause_threshold):
+            if current:
+                units.append(current)
+                current = []
+    if current:
+        units.append(current)
+    return units
+
+
+def _cjk_split_score(words: Sequence[Dict[str, Any]], i: int, budget: int,
+                     max_cps: float) -> Optional[float]:
+    left, right = words[:i + 1], words[i + 1:]
+    if not left or not right:
+        return None
+    left_text = _cjk_join(left)
+    size = cjk_char_count(left_text)
+    if size > budget:
+        return None
+    gap = right[0]["start"] - left[-1]["end"]
+    span = max(0.01, left[-1]["end"] - left[0]["start"])
+    score = 0.0
+    if _cjk_ends(left[-1]["word"], CJK_SENTENCE_END):
+        score += 6.0
+    elif _cjk_ends(left[-1]["word"], CJK_CLAUSE_PUNCT):
+        score += 3.0
+    if gap >= 0.2:
+        score += 2.0
+    score -= abs(size - budget * 0.55) / budget * 2.0
+    left_cps = cjk_cps(left_text, span)
+    if left_cps > max_cps:
+        score -= (left_cps - max_cps) / max_cps * 3.0
+    return score
+
+
+def wrap_lines_cjk(text: str, max_chars: int = CJK_MAX_CHARS,
+                   max_lines: int = 2) -> List[str]:
+    """中文折行：优先标点后断，其次按字符数折半，绝不丢字。"""
+    text = re.sub(r"\s+", "", text or "")
+    if cjk_char_count(text) <= max_chars or max_lines <= 1:
+        return [text]
+    best: Optional[tuple] = None
+    for i, ch in enumerate(text):
+        if ch in CJK_SENTENCE_END + CJK_CLAUSE_PUNCT:
+            first, second = text[:i + 1], text[i + 1:]
+            if not first or not second:
+                continue
+            if cjk_char_count(first) > max_chars or cjk_char_count(second) > max_chars:
+                continue
+            score = abs(cjk_char_count(first) - cjk_char_count(second))
+            if best is None or score < best[0]:
+                best = (score, first, second)
+    if best is not None:
+        return [best[1], best[2]]
+    target = len(text) // 2
+    split = target
+    for probe in range(max(1, target - 4), min(len(text), target + 5)):
+        if text[probe] == " ":
+            split = probe
+            break
+    first, second = text[:split].strip(), text[split:].strip()
+    if not first or not second:
+        return [text]
+    return [first, second]
+
+
+def split_cue_words_cjk(words: Sequence[Dict[str, Any]], max_chars: int = CJK_MAX_CHARS,
+                        max_lines: int = CJK_MAX_LINES,
+                        max_cps: float = CJK_MAX_CPS) -> List[List[Dict[str, Any]]]:
+    budget = max_chars * max_lines
+    text = _cjk_join(words)
+    if cjk_char_count(text) <= max_chars or len(words) < 2:
+        return [list(words)]
+    if cjk_char_count(text) <= budget:
+        lines = wrap_lines_cjk(text, max_chars, max_lines)
+        if len(lines) <= max_lines and all(cjk_char_count(ln) <= max_chars for ln in lines):
+            return [list(words)]
+    best_i, best_score = None, None
+    for i in range(len(words) - 1):
+        score = _cjk_split_score(words, i, budget, max_cps)
+        if score is not None and (best_score is None or score > best_score):
+            best_i, best_score = i, score
+    if best_i is None:
+        acc: List[Dict[str, Any]] = []
+        for w in words:
+            if acc and cjk_char_count(_cjk_join(acc + [w])) > budget:
+                break
+            acc.append(w)
+        best_i = max(0, len(acc) - 1)
+    return split_cue_words_cjk(words[:best_i + 1], max_chars, max_lines, max_cps) + \
+        split_cue_words_cjk(words[best_i + 1:], max_chars, max_lines, max_cps)
+
+
+def merge_fragments_cjk(cues: List[List[Dict[str, Any]]], max_chars: int,
+                        max_cps: float,
+                        pause_threshold: float) -> List[List[Dict[str, Any]]]:
+    """合并过短中文碎片（<6 字 或 <0.6s），避免闪屏。"""
+    if not cues:
+        return cues
+    merged: List[List[Dict[str, Any]]] = []
+    for cue in cues:
+        if not merged:
+            merged.append(list(cue))
+            continue
+        prev = merged[-1]
+        prev_text, text = _cjk_join(prev), _cjk_join(cue)
+        prev_duration = prev[-1]["end"] - prev[0]["start"]
+        cue_duration = cue[-1]["end"] - cue[0]["start"]
+        tiny_prev = cjk_char_count(prev_text) < 6 or prev_duration < 0.6
+        tiny_cue = cjk_char_count(text) < 6 or cue_duration < 0.6
+        gap = cue[0]["start"] - prev[-1]["end"]
+        if (tiny_prev or tiny_cue) and gap <= pause_threshold:
+            combined = prev + cue
+            combined_text = _cjk_join(combined)
+            span = combined[-1]["end"] - combined[0]["start"]
+            if (cjk_char_count(combined_text) <= max_chars
+                    and cjk_cps(combined_text, span) <= max_cps * 1.15):
+                merged[-1] = combined
+                continue
+        merged.append(list(cue))
+    return merged
+
+
+def _finalize_cjk(cues: List[List[Dict[str, Any]]], max_cps: float,
+                  min_gap: float = 0.04) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    for cue in cues:
+        if not cue:
+            continue
+        start, end = cue[0]["start"], cue[-1]["end"]
+        if items and start < items[-1]["end"]:
+            start = items[-1]["end"]
+        if end <= start:
+            end = start + 0.2
+        items.append({"start": start, "end": end, "words": list(cue)})
+    for i, item in enumerate(items):
+        nxt = items[i + 1]["start"] if i + 1 < len(items) else None
+        text = _cjk_join(item["words"])
+        duration = max(0.2, item["end"] - item["start"])
+        if cjk_cps(text, duration) > max_cps and nxt is not None:
+            needed = cjk_char_count(text) / max_cps
+            if needed > duration:
+                item["end"] = min(nxt - min_gap, item["start"] + needed)
+                if item["end"] < item["start"] + 0.2:
+                    item["end"] = item["start"] + 0.2
+    return items
+
+
+def segment_words_cjk(words: Iterable[Dict[str, Any]], duration: float = 0.0,
+                      max_chars: int = CJK_MAX_CHARS, max_lines: int = CJK_MAX_LINES,
+                      max_cps: float = CJK_MAX_CPS,
+                      pause_threshold: float = CJK_PAUSE) -> List[Dict[str, Any]]:
+    """中文主入口：词时间戳 → 字幕条目（CJK 行宽/CPS/停顿规则）。"""
+    norm = word_dicts(words)
+    if not norm:
+        return []
+    units = build_units_cjk(norm, pause_threshold)
+    max_cue_chars = max_chars * max_lines
+    split: List[List[Dict[str, Any]]] = []
+    for unit in units:
+        split.extend(split_cue_words_cjk(unit, max_chars, max_lines, max_cps))
+    split = merge_fragments_cjk(split, max_cue_chars, max_cps, pause_threshold)
+    items = _finalize_cjk(split, max_cps)
+    out: List[Dict[str, Any]] = []
+    for item in items:
+        text = _cjk_join(item["words"])
+        if not text:
+            continue
+        lines = wrap_lines_cjk(text, max_chars, max_lines)
+        start, end = item["start"], item["end"]
+        if duration > 0:
+            start = max(0.0, min(start, duration))
+            end = max(start + 0.1, min(end, duration))
+        out.append({
+            "start": round(start, 3),
+            "end": round(end, 3),
+            "text": "\n".join(lines),
+            "words": item["words"],
+        })
+    return textutil.ensure_monotonic(out)
+
+
+def _chunk_text_cjk(text: str, budget: int) -> List[str]:
+    """无词时间戳时按字数切段，优先在标点后断开。"""
+    text = re.sub(r"\s+", "", text or "")
+    if cjk_char_count(text) <= budget:
+        return [text]
+    chunks: List[str] = []
+    pos = 0
+    while pos < len(text):
+        end = min(len(text), pos + budget)
+        if end < len(text):
+            cut = end
+            for probe in range(end, max(pos + 1, end - 6), -1):
+                if text[probe - 1] in CJK_SENTENCE_END + CJK_CLAUSE_PUNCT:
+                    cut = probe
+                    break
+            end = cut
+        chunks.append(text[pos:end])
+        pos = end
     return chunks

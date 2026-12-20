@@ -5,7 +5,8 @@ from pathlib import Path
 
 from flask import Blueprint, jsonify, request
 
-from ..config import ASR_MODELS
+from ..config import ASR_MODELS, LANG_PRESETS
+from ..core.asr import resolve_model
 from ..core import db
 from ..core.pipeline import JobManager, create_project_from_path
 from .common import (
@@ -29,10 +30,15 @@ def projects_create():
         return error("需要 media_path（本地绝对路径）")
     if not Path(path).expanduser().is_absolute():
         return error("请提供本机绝对路径，例如 D:\\\\media\\\\talk.mp4")
+    cfg = db.get_settings()
+    source_lang = str(body.get("source_lang") or cfg.get("source_lang") or "en").lower()
+    source_lang = "zh" if source_lang in ("zh", "zh-cn", "cmn", "chinese") else "en"
     try:
         project = create_project_from_path(
             path, name=body.get("name"),
-            asr_model=str(body.get("model_size") or db.get_settings()["asr_model"]),
+            asr_model=resolve_model(source_lang, body.get("model_size")
+                                    or cfg.get("asr_model")),
+            source_lang=source_lang,
         )
     except FileNotFoundError as exc:
         return error(str(exc), 404)
@@ -47,14 +53,22 @@ def project_detail(pid: int):
     if project is None:
         return error("项目不存在", 404)
     cfg = db.get_settings()
+    limits = dict(cfg)
+    if project.get("source_lang") == "zh":
+        # 中文项目按 CJK 规则校验（行宽 18、CPS 12），与断句保持一致
+        preset = LANG_PRESETS["zh"]
+        limits["max_chars_per_line"] = preset["max_chars_per_line"]
+        limits["max_cps"] = preset["max_cps"]
+        limits["max_lines"] = preset["max_lines"]
     return jsonify({
         "project": project,
         "segments": segments,
-        "validation": validation_payload(segments, cfg),
+        "validation": validation_payload(segments, limits),
+        "direction": "zh-en" if project.get("source_lang") == "zh" else "en-zh",
         "settings": {
-            "max_chars_per_line": int_setting(cfg, "max_chars_per_line", 42),
-            "max_lines": int_setting(cfg, "max_lines", 2),
-            "max_cps": float_setting(cfg, "max_cps", 20),
+            "max_chars_per_line": int_setting(limits, "max_chars_per_line", 42),
+            "max_lines": int_setting(limits, "max_lines", 2),
+            "max_cps": float_setting(limits, "max_cps", 20),
         },
     })
 
@@ -62,10 +76,18 @@ def project_detail(pid: int):
 @bp.patch("/api/projects/<int:pid>")
 def project_patch(pid: int):
     body = json_body()
-    if db.get_project(pid) is None:
+    project = db.get_project(pid)
+    if project is None:
         return error("项目不存在", 404)
+    fields: dict = {}
     name = body.get("name")
-    project = db.update_project(pid, **({"name": name} if name else {}))
+    if name:
+        fields["name"] = name
+    if body.get("source_lang"):
+        lang = str(body["source_lang"]).lower()
+        fields["source_lang"] = "zh" if lang in ("zh", "zh-cn", "cmn", "chinese") else "en"
+        fields["language"] = fields["source_lang"]
+    project = db.update_project(pid, **fields) if fields else project
     return jsonify({"project": project})
 
 
@@ -83,7 +105,12 @@ def project_transcribe(pid: int):
         return error("项目不存在", 404)
     body = json_body()
     cfg = db.get_settings()
-    model_size = str(body.get("model_size") or cfg.get("asr_model") or "base.en")
+    source_lang = str(body.get("source_lang") or project.get("source_lang")
+                      or cfg.get("source_lang") or "en").lower()
+    source_lang = "zh" if source_lang in ("zh", "zh-cn", "cmn", "chinese") else "en"
+    model_size = resolve_model(
+        source_lang, body.get("model_size") or project.get("asr_model")
+        or cfg.get("asr_model"))
     if model_size not in ASR_MODELS:
         return error("不支持的模型档位：%s" % model_size)
     for job in db.list_jobs(limit=100):
@@ -92,6 +119,8 @@ def project_transcribe(pid: int):
             return error("该项目已有转写任务在进行", 409, job_id=job["id"])
     job = JobManager.instance().submit("transcribe", pid, {
         "model_size": model_size,
-        "language": str(body.get("language") or cfg.get("language") or "en"),
+        "language": "zh" if source_lang == "zh" else
+        str(body.get("language") or cfg.get("language") or "en"),
+        "source_lang": source_lang,
     })
     return jsonify({"job": job}), 202

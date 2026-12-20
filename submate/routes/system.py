@@ -11,10 +11,11 @@ from pathlib import Path
 from flask import Blueprint, current_app, jsonify, request, send_from_directory
 
 from ..config import (
-    APP_NAME, ASR_MODELS, MEDIA_EXTS, VERSION, data_dir, exports_dir, models_dir,
+    APP_NAME, ASR_MODELS, LANG_PRESETS, MEDIA_EXTS, VERSION,
+    data_dir, exports_dir, models_dir,
 )
 from ..core import audio, db
-from ..core.asr import engine_status
+from ..core.asr import engine_status, resolve_model
 from ..translate import available_channels
 from .common import error, json_body, truthy
 
@@ -64,7 +65,9 @@ def health():
         "export_dir": str(exports_dir()),
         "ffmpeg": ffmpeg,
         "asr_models": list(ASR_MODELS),
-        "engine": engine_status(cfg.get("asr_model", "base.en")),
+        "presets": LANG_PRESETS,
+        "engine": engine_status(resolve_model(cfg.get("source_lang"), cfg.get("asr_model")),
+                                cfg.get("source_lang")),
         "media_exts": list(MEDIA_EXTS),
         "channels": [c["channel"] for c in available_channels(cfg)],
     })
@@ -77,7 +80,9 @@ def get_settings():
         cfg["openai_api_key_set"] = "1"
     return jsonify({
         "settings": cfg,
-        "engine": engine_status(cfg.get("asr_model", "base.en")),
+        "presets": LANG_PRESETS,
+        "engine": engine_status(resolve_model(cfg.get("source_lang"), cfg.get("asr_model")),
+                                cfg.get("source_lang")),
         "channels": available_channels(cfg),
     })
 

@@ -12,7 +12,10 @@ from typing import Any, Callable, Dict, List, Optional
 from . import db
 from ..config import ASR_MODELS, MEDIA_EXTS
 from . import audio, textseg
-from .asr import AsrError, CancelToken, Cancelled, FakeEngine, make_engine
+from .asr import (
+    AsrError, CancelToken, Cancelled, FakeEngine, make_engine,
+    missing_model_error, resolve_model,
+)
 
 PROGRESS_FLUSH_INTERVAL = 0.4
 
@@ -214,14 +217,19 @@ class JobManager:
         if project is None:
             raise ValueError("项目不存在")
         cfg = db.get_settings()
-        model_size = params.get("model_size") or cfg.get("asr_model") or "base.en"
-        language = params.get("language") or cfg.get("language") or "en"
+        source_lang = str(params.get("source_lang") or project.get("source_lang")
+                          or cfg.get("source_lang") or "en").lower()
+        cjk = source_lang in ("zh", "zh-cn", "cmn", "chinese")
+        model_size = resolve_model(source_lang, params.get("model_size")
+                                   or cfg.get("asr_model") or "base.en")
+        language = "zh" if cjk else (params.get("language") or cfg.get("language") or "en")
         duration = float(project["duration"] or 0)
         if duration <= 0:
             duration = audio.probe_duration(project["media_path"])
             db.update_project(project_id, duration=duration)
         db.update_project(project_id, status="transcribing", error=None,
-                          asr_model=model_size)
+                          asr_model=model_size, language=language,
+                          source_lang=source_lang)
         reporter.set(0.02, "解码音频", force=True)
 
         wav_path = None
@@ -231,9 +239,12 @@ class JobManager:
             token.raise_if_cancelled()
             reporter.set(0.06, "加载模型 %s" % model_size, force=True)
             engine = self._engine_for(model_size)
+            if hasattr(engine, "is_ready") and not engine.is_ready():
+                raise AsrError(missing_model_error(model_size, source_lang))
             asr_segments: List[Dict[str, Any]] = []
             last_progress = 0.06
-            for seg in engine.transcribe(wav_path, language=language, tokens=token):
+            for seg in engine.transcribe(wav_path, language=language, tokens=token,
+                                         task="transcribe"):
                 token.raise_if_cancelled()
                 asr_segments.append(seg)
                 end = float(seg.get("end") or 0)
@@ -249,6 +260,7 @@ class JobManager:
             reporter.set(0.93, "断句与排版", force=True)
             cues = textseg.segments_from_asr(
                 asr_segments, duration,
+                lang=source_lang,
                 max_chars=int(cfg.get("max_chars_per_line", 42)),
                 max_lines=int(cfg.get("max_lines", 2)),
                 max_cps=float(cfg.get("max_cps", 20)),
@@ -258,10 +270,13 @@ class JobManager:
                 raise AsrError("断句结果为空，请检查音频内容")
             token.raise_if_cancelled()
             count = db.replace_segments(project_id, cues, source="asr")
-            db.update_project(project_id, status="ready", error=None, language=language)
+            db.update_project(project_id, status="ready", error=None,
+                              language=language, source_lang=source_lang,
+                              asr_model=model_size)
             db.update_job(job["id"], result={
                 "segments": count, "asr_segments": len(asr_segments),
                 "duration": round(duration, 3), "model": model_size,
+                "language": language, "source_lang": source_lang,
                 "engine": getattr(engine, "name", "unknown"),
             })
             reporter.set(1.0, "完成：%d 条字幕" % count, force=True)
@@ -286,17 +301,20 @@ class JobManager:
         segments = db.list_segments(project_id)
         if not segments:
             raise ValueError("项目还没有字幕，请先转写")
+        source_lang = str(project.get("source_lang") or "en").lower()
+        direction = translate_pkg.direction_for(source_lang)
         db.update_project(project_id, status="translating", error=None)
-        translator = translate_pkg.get_translator(channel, cfg)
+        translator = translate_pkg.get_translator(channel, cfg, direction=direction)
         status = translator.is_ready()
         if not status.get("ready"):
-            raise ValueError("翻译通道不可用：%s" % status.get("detail"))
-        reporter.set(0.02, "翻译通道 %s" % channel, force=True)
+            raise ValueError("翻译通道不可用（%s）：%s" % (direction, status.get("detail")))
+        reporter.set(0.02, "翻译通道 %s · %s" % (channel, direction), force=True)
         entries = db.list_glossary()
         result = translate_pkg.translate_segments(
             segments, translator, entries,
             progress=lambda value, msg: reporter.set(0.05 + value * 0.9, msg),
             cancel_check=token.raise_if_cancelled,
+            source_lang=source_lang,
         )
         token.raise_if_cancelled()
         updates = []
@@ -307,7 +325,9 @@ class JobManager:
         db.bulk_set_segments(project_id, updates)
         db.update_project(project_id, status="ready", error=None)
         db.update_job(job["id"], result={
-            "channel": channel, "groups": result["groups"],
+            "channel": channel, "direction": direction,
+            "source_lang": source_lang, "target_lang": result["target_lang"],
+            "groups": result["groups"],
             "translated": result["translated"], "low_quality": result["low_quality"],
         })
         reporter.set(1.0, "完成：%d 个句群" % result["groups"], force=True)
@@ -318,32 +338,35 @@ class JobManager:
         from ..translate import ct2_opus
         params = job["params"] or {}
         step = params.get("step", "all")
-        reporter.set(0.02, "准备离线翻译模型", force=True)
+        direction = ct2_opus.normalize_direction(params.get("direction"))
+        info = ct2_opus.model_info(direction)
+        reporter.set(0.02, "准备离线翻译模型（%s）" % info["label"], force=True)
         missing = ct2_opus.missing_deps(step)
         if missing:
             raise RuntimeError(
                 "缺少依赖：%s。请运行 %s，或%s"
-                % ("、".join(missing), ct2_opus.INSTALL_HINT, ct2_opus.MANUAL_HINT))
+                % ("、".join(missing), ct2_opus.INSTALL_HINT,
+                   ct2_opus.manual_hint(direction)))
         logs: List[str] = []
         if step in ("download", "all"):
             token.raise_if_cancelled()
-            reporter.set(0.1, "下载 opus-mt-en-zh（约 300 MB）")
-            ct2_opus.download(log=logs.append)
+            reporter.set(0.1, "下载 %s（约 300 MB）" % info["repo"])
+            ct2_opus.download(log=logs.append, direction=direction)
         if step in ("convert", "all"):
             token.raise_if_cancelled()
             reporter.set(0.6, "转换为 CT2 int8")
-            ct2_opus.convert(log=logs.append)
+            ct2_opus.convert(log=logs.append, direction=direction)
         token.raise_if_cancelled()
         reporter.set(0.95, "校验 CT2 产物")
-        report = ct2_opus.verify_files()
+        report = ct2_opus.verify_files(direction=direction)
         if not report["ok"]:
             raise RuntimeError(
                 "模型校验未通过：缺少 %s；哈希不匹配 %s。%s"
                 % ("、".join(report["missing"]) or "无",
                    "、".join(m["name"] for m in report["mismatch"]) or "无",
-                   ct2_opus.MANUAL_HINT))
+                   ct2_opus.manual_hint(direction)))
         db.update_job(job["id"], result={
-            "logs": logs[-20:], "ready": True, "verify": {
+            "logs": logs[-20:], "ready": True, "direction": direction, "verify": {
                 "ok": report["ok"], "missing": report["missing"],
                 "mismatch": report["mismatch"], "untracked": report["untracked"],
             },
@@ -354,22 +377,26 @@ class JobManager:
 # ------------------------------------------------------------------ 批量
 
 def create_project_from_path(path: str, name: Optional[str] = None,
-                             asr_model: str = "base.en") -> Dict[str, Any]:
+                             asr_model: str = "base.en",
+                             source_lang: str = "en") -> Dict[str, Any]:
     """登记媒体文件（本地绝对路径，不走 HTTP 上传）。"""
     p = Path(path).expanduser()
     if not p.exists():
         raise FileNotFoundError("文件不存在：%s" % path)
     if p.suffix.lower() not in MEDIA_EXTS:
         raise ValueError("不支持的媒体格式：%s" % p.suffix)
+    lang = "zh" if str(source_lang).lower() in ("zh", "zh-cn", "cmn", "chinese") else "en"
     duration = audio.probe_duration(str(p))
     base = name or p.stem
     final_name = db.unique_project_name(base)
     return db.create_project(final_name, str(p.resolve()), duration,
-                             asr_model=asr_model)
+                             language=lang, asr_model=asr_model,
+                             source_lang=lang)
 
 
 def submit_batch(paths: List[str], model_size: str = "base.en",
-                 language: str = "en", manager: Optional[JobManager] = None
+                 language: str = "en", source_lang: str = "en",
+                 manager: Optional[JobManager] = None
                  ) -> Dict[str, Any]:
     """批量入队：每个文件一个项目一个任务，串行执行，失败不阻塞后续。"""
     manager = manager or JobManager.instance()
@@ -380,11 +407,12 @@ def submit_batch(paths: List[str], model_size: str = "base.en",
         if not path:
             continue
         try:
-            project = create_project_from_path(path, asr_model=model_size)
+            project = create_project_from_path(path, asr_model=model_size,
+                                               source_lang=source_lang)
         except Exception as exc:
             job = db.create_job("transcribe", None, {
                 "path": path, "batch_id": batch_id, "model_size": model_size,
-                "language": language,
+                "language": language, "source_lang": source_lang,
             })
             db.update_job(job["id"], status="failed", error=str(exc),
                           message=str(exc), finished_at=time.time())
@@ -393,6 +421,7 @@ def submit_batch(paths: List[str], model_size: str = "base.en",
             continue
         job = manager.submit("transcribe", project["id"], {
             "batch_id": batch_id, "model_size": model_size, "language": language,
+            "source_lang": source_lang,
         })
         items.append({"job_id": job["id"], "project_id": project["id"],
                       "path": project["media_path"], "name": project["name"],

@@ -32,7 +32,9 @@ pip install -r requirements.txt
 
 `requirements.txt`：`Flask`、`imageio-ffmpeg`、`faster-whisper`。
 离线翻译通道需要额外的 `requirements-extra.txt`（ctranslate2 / sentencepiece / huggingface_hub，
-转换模型时还需要 transformers + torch）。
+转换模型时还需要 transformers + torch，其中 torch 约 2 GB）。
+Windows 用户可以直接双击 `scripts/windows/安装翻译依赖.bat`：它会先说明体积、要求输入 Y 确认，
+再安装这些包，不会静默安装大包。
 
 ## 3. 启动
 
@@ -70,7 +72,8 @@ python run.py --port 8765       # 固定端口（调试用）
 | --- | --- |
 | `一键启动SubMate.bat` | 放在 `run.py` 同级目录，双击启动 |
 | `自动查找并启动SubMate.bat` | 不知道装在哪也能用：放到桌面/下载文件夹直接双击 |
-| `检查本地翻译.bat` | 离线翻译环境自检（依赖、模型文件、SHA256、已保存的通道） |
+| `检查本地翻译.bat` | 离线翻译环境自检（依赖、en-zh / zh-en 模型、Whisper 模型、SHA256、已保存通道） |
+| `安装翻译依赖.bat` | 确认后安装 `requirements-extra.txt`（含 torch，约 2 GB） |
 | `本地翻译配置说明.txt` | 离线翻译的图文顺序说明 |
 | `启动说明.txt` | 双击启动的常见问题 |
 
@@ -121,18 +124,37 @@ huggingface-cli download Systran/faster-whisper-base.en --local-dir models/base.
 `tiny.en` / `base.en` / `small.en` 以及多语的 `tiny/base/small` 都支持，模型缺失时
 `/api/health` 与设置页会直接标出期望路径。
 
-### 4.2 本地离线翻译（ct2-opus，英译中，可选）
+**中文音频**必须用多语言 Whisper，不能用 `*.en`：
 
-`Helsinki-NLP/opus-mt-en-zh`（CC-BY-4.0）→ CTranslate2 int8，运行时纯本地推理，
-**不发任何网络请求**。仓库不含模型权重，需要一次性准备。
+```
+models/
+├── base.en/    # 英文默认，约 150 MB
+└── small/      # 中文默认（多语言），约 500 MB
+```
+
+项目源语言选「中文」时，即便设置里留着 `base.en` 也会自动改成 `small`，
+并向 ASR 传 `language=zh`、`task=transcribe`、`word_timestamps=True`、`vad_filter=True`。
+模型缺失时任务错误会直接说明「缺少中文转写模型 small，请放到 models/small」。
+
+### 4.2 本地离线翻译（ct2-opus，双向，可选）
+
+两个方向各自一个模型，运行时纯本地推理，**不发任何网络请求**：
+
+| 方向 | 上游 | 放置目录 | 体积 |
+| --- | --- | --- | --- |
+| 英→中 | `Helsinki-NLP/opus-mt-en-zh` | `models/opus-mt-en-zh-ct2/` | 约 80 MB |
+| 中→英 | `Helsinki-NLP/opus-mt-zh-en` | `models/opus-mt-zh-en-ct2/` | 约 80 MB |
+
+翻译方向由项目源语言自动决定（英文源 → en-zh，中文源 → zh-en），
+项目页顶部会显示当前方向徽标。仓库不含模型权重，需要一次性准备。
 
 **一次性下载（挑一种）**
 
-1. 应用内：设置页「翻译通道」→「下载并转换离线模型」（或
-   `POST /api/translate/setup {"step": "all"}`）。需要联网，并先装
-   `pip install -r requirements-extra.txt`；转换还要 `transformers` + `torch`。
+1. 应用内：设置页「翻译通道」→「准备英→中模型」/「准备中→英模型」（或
+   `POST /api/translate/setup {"step": "all", "direction": "en-zh"}`）。需要联网，
+   并先装 `pip install -r requirements-extra.txt`；转换还要 `transformers` + `torch`（约 2 GB）。
 2. 手动兜底：在任意一台能联网的机器上按上一步准备好，把整个
-   `models/opus-mt-en-zh-ct2/` 目录用 U 盘拷到离线机器的同名位置。
+   `models/opus-mt-en-zh-ct2/`（或 `models/opus-mt-zh-en-ct2/`）目录用 U 盘拷到离线机器的同名位置。
 
 **放置目录与文件**
 
@@ -158,6 +180,7 @@ models/
 **设置页操作**
 
 1. 「设置」→「翻译通道」→ 通道下拉选 `ct2-opus（离线）`（字段 `translate_channel`）；
+   项目源语言决定方向：英文源走 en-zh，中文源走 zh-en；
 2. 点「保存设置」（写入 `data/submate.db` 的 settings 表，不保存不生效）；
 3. 回「字幕编辑」选中项目 → 点「翻译」→ 完成后出现「译文」列；
 4. 导出选「双语 SRT / 双语 ASS」，可切中英顺序。
@@ -188,11 +211,14 @@ missing_deps / can_prepare / install_hint / size_hint / manual_hint`。
 ## 5. 使用流程
 
 1. 「导入文件」：填/选本地绝对路径，登记项目（只记路径，不复制文件）；
-2. 「开始转写」：进度按 `segment.end / duration` 实时上报，可随时取消（3 秒内释放）；
-3. 在「字幕编辑」里改文本与时间、合并/拆分/删除/插入、±50ms 微调、全局偏移；
-4. 右侧校验会实时给出 CPS / 时长 / 行宽 / 重叠 / 空文本问题，点「下一个问题」跳转；
-5. 需要中文时，设置页选翻译通道 → 点「翻译」；
-6. 「导出」：英文 SRT、英文 ASS、双语 SRT、双语 ASS。
+2. 选源语言（English / 中文）：中文会改用多语言 `small` 并走 CJK 断句规则
+   （每行 ≤18 字、≤2 行、CPS ≤12、按 。！？；，、 与 >0.4s 停顿切分）；
+3. 「开始转写」：进度按 `segment.end / duration` 实时上报，可随时取消（3 秒内释放）；
+4. 在「字幕编辑」里改文本与时间、合并/拆分/删除/插入、±50ms 微调、全局偏移；
+5. 右侧校验会实时给出 CPS / 时长 / 行宽 / 重叠 / 空文本问题，点「下一个问题」跳转；
+6. 设置页选翻译通道 → 点「翻译」（en-zh 或 zh-en 自动路由）；
+7. 「导出」：单语 SRT/ASS、双语 SRT/ASS；双语可选「英文行在上 / 中文行在上」，
+   中文 ASS 使用 Microsoft YaHei，可用 `SUBMATE_ASS_FONT_ZH` 指定 Noto Sans CJK 等回退字体。
 
 批量：左侧「批量导入」一次贴多行路径，串行排队；单条失败不影响后续，可单独重试；
 同名文件自动变成 `name (2)`，不会覆盖已有项目。
@@ -261,14 +287,16 @@ missing_deps / can_prepare / install_hint / size_hint / manual_hint`。
 ## 9. 测试
 
 ```bash
-pytest                     # 105 passed（另有 1 个长音频压测默认跳过）
+pytest                     # 116 passed（另有 1 个长音频压测默认跳过）
 SUBMATE_SLOW=1 pytest tests/test_long_hour.py -q -s   # 1 小时音频压测
 ```
 
 覆盖：断句规则、SRT/ASS（含 ffmpeg 真实解析）、校验、假管线、批量 20 文件、
 编辑器全部操作、翻译三通道与句群回填、术语占位符、UTF-8 BOM、取消与重试，
 以及离线翻译准备链路（清单写目录、权重白名单、`copy_files`、转换后就绪、产物哈希、
-未就绪提示、缺依赖拦阻、下载/转换失败原因、准备成功后状态刷新）。
+未就绪提示、缺依赖拦阻、下载/转换失败原因、准备成功后状态刷新），
+中文链路（CJK 断句、行宽/CPS、方向路由、中文句群、zh-en 模型目录、中文源双语 SRT/ASS）
+以及 i18n 键齐全（zh/en 字典键一致、HTML 与 app.js 引用的键都存在）。
 所有数字都来自真实运行；ASR 用确定性假引擎（`FakeEngine`）代替真模型，
 但音频解码、ffmpeg、SQLite、HTTP、导出解析都是真实链路。
 
@@ -282,6 +310,9 @@ SUBMATE_SLOW=1 pytest tests/test_long_hour.py -q -s   # 1 小时音频压测
   覆盖了清单写入、权重白名单、`copy_files`、转换后就绪、哈希校验与失败原因；
 - 仓库里没有可直接下载的预转换 CT2 模型地址（本环境无法核实第三方来源的可信度），
   因此仍走“现场下载+转换”，并用“整目录拷贝”当离线兜底；转换依赖 `torch` 约 2 GB；
+- 中文断句用字符级规则，遇到口播长句、无标点连读仍需人工微调；中文 ASR 用假引擎验证过链路，
+  真实 `small` 模型的中文识别效果未在本环境验证（无模型、无网络）；
+- `zh-en` 模型的真实下载与转换同样未验证，逻辑由 mock 覆盖；
 - 在线通道只实现 `/chat/completions`，不做流式；逐句群请求，吞吐取决于服务端；
 - 断句是规则+打分的启发式方法，遇到重叠说话、强口音、无标点长句仍需人工微调；
 - ASS 只输出基础样式（两种字号/对齐），不做花字、卡拉 OK、特效；

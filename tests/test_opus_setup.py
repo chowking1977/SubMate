@@ -74,18 +74,19 @@ def test_setup_job_success_marks_channel_ready(client, wait_job, monkeypatch):
     monkeypatch.setattr(ct2_opus, "_has_module", lambda name: True)
     seen = []
 
-    def fake_download(dest=None, log=print):
+    def fake_download(dest=None, log=print, direction=None):
         seen.append("download")
         return {"dir": "fake-src"}
 
-    def fake_convert(src_dir=None, dest=None, log=print):
+    def fake_convert(src_dir=None, dest=None, log=print, direction=None):
         seen.append("convert")
-        root = ct2_opus.model_root()
+        root = ct2_opus.model_root(direction)
         root.mkdir(parents=True, exist_ok=True)
         for name in ct2_opus.CT2_FILES:
             (root / name).write_bytes(b"fake-" + name.encode())
         ct2_opus.write_manifest(
-            {n: ct2_opus.sha256_file(root / n) for n in ct2_opus.CT2_FILES})
+            {n: ct2_opus.sha256_file(root / n) for n in ct2_opus.CT2_FILES},
+            root / ct2_opus.model_info(direction or "en-zh")["manifest"])
         return {"dir": str(root)}
 
     monkeypatch.setattr(ct2_opus, "download", fake_download)
@@ -109,7 +110,7 @@ def test_setup_job_success_marks_channel_ready(client, wait_job, monkeypatch):
 def test_setup_job_failure_keeps_reason(client, wait_job, monkeypatch):
     monkeypatch.setattr(ct2_opus, "_has_module", lambda name: True)
 
-    def boom(dest=None, log=print):
+    def boom(dest=None, log=print, direction=None):
         raise RuntimeError("下载失败（网络/代理/磁盘）：TLS connect error")
 
     monkeypatch.setattr(ct2_opus, "download", boom)
