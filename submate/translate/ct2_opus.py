@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -20,8 +21,20 @@ from .base import Translator
 HF_REPO = "Helsinki-NLP/opus-mt-en-zh"
 LICENSE = "CC-BY-4.0"
 ATTRIBUTION = "Helsinki-NLP/opus-mt-en-zh (CC-BY-4.0)"
-REQUIRED_FILES = ("config.json", "source.spm", "target.spm", "vocab.json")
+
+# 转换产物（在 CT2 目录里）；is_ready 依赖 model.bin 与两个 spm、共享词表
+CT2_FILES = ("model.bin", "config.json", "shared_vocabulary.json", "source.spm", "target.spm")
+REQUIRED_FILES = CT2_FILES
+
+# 两份清单用途不同，不要混用：
+#   MANIFEST_NAME           记录 CT2 产物自身的哈希（转换后写入 CT2 目录，用于自检）
+#   UPSTREAM_MANIFEST_NAME  记录上游下载文件的哈希（写入下载暂存目录，用于核对下载内容）
 MANIFEST_NAME = "opus-mt-en-zh.sha256.json"
+UPSTREAM_MANIFEST_NAME = "opus-mt-en-zh-upstream.sha256.json"
+
+# 上游权重文件名（TransformersConverter 必需）；两种格式任一存在即可
+WEIGHT_PATTERNS = ("pytorch_model.bin", "model.safetensors")
+ALLOW_PATTERNS = ["*.json", "*.spm", "*.txt", "*.bin", "*.safetensors"]
 
 
 def model_root() -> Path:
@@ -36,8 +49,8 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def read_manifest() -> Dict[str, str]:
-    path = model_root() / MANIFEST_NAME
+def read_manifest(path: Optional[Path] = None) -> Dict[str, str]:
+    path = Path(path) if path else model_root() / MANIFEST_NAME
     if not path.exists():
         return {}
     try:
@@ -46,14 +59,17 @@ def read_manifest() -> Dict[str, str]:
         return {}
 
 
-def write_manifest(hashes: Dict[str, str]) -> None:
-    path = model_root() / MANIFEST_NAME
+def write_manifest(hashes: Dict[str, str], path: Optional[Path] = None) -> Path:
+    """写哈希清单。目标目录不存在时先创建（下载结束时 CT2 目录还没生成）。"""
+    path = Path(path) if path else model_root() / MANIFEST_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(hashes, indent=2, sort_keys=True), encoding="utf-8")
+    return path
 
 
 def verify_files(root: Optional[Path] = None, expected: Optional[Dict[str, str]] = None
                  ) -> Dict[str, Any]:
-    """校验关键文件哈希；未记录哈希时报告 untracked（首次下载后写入）。"""
+    """校验 CT2 产物（对照 CT2 目录里的产物清单，而不是上游清单）。"""
     root = root or model_root()
     expected = read_manifest() if expected is None else expected
     report: Dict[str, Any] = {"root": str(root), "checked": {}, "missing": [], "mismatch": []}
@@ -85,20 +101,24 @@ def download(dest: Optional[Path] = None, log=print) -> Dict[str, Any]:
     snapshot_download(
         repo_id=HF_REPO,
         local_dir=str(dest),
-        allow_patterns=["*.json", "*.spm", "*.txt"],
+        allow_patterns=list(ALLOW_PATTERNS),
     )
     hashes = {}
     for item in sorted(dest.rglob("*")):
-        if item.is_file() and item.name != MANIFEST_NAME:
+        if item.is_file() and item.name not in (MANIFEST_NAME, UPSTREAM_MANIFEST_NAME):
             hashes[item.name] = sha256_file(item)
-    write_manifest(hashes)
-    log("下载完成，共 %d 个文件，已记录 SHA256" % len(hashes))
-    return {"dir": str(dest), "files": hashes}
+    manifest = write_manifest(hashes, dest / UPSTREAM_MANIFEST_NAME)
+    if not any(name in hashes for name in WEIGHT_PATTERNS):
+        raise RuntimeError(
+            "下载结果里没有权重文件（%s），无法转换；请检查网络或上游仓库：%s"
+            % (" / ".join(WEIGHT_PATTERNS), dest))
+    log("下载完成，共 %d 个文件，上游清单：%s" % (len(hashes), manifest))
+    return {"dir": str(dest), "files": hashes, "manifest": str(manifest)}
 
 
 def convert(src_dir: Optional[Path] = None, dest: Optional[Path] = None, log=print
             ) -> Dict[str, Any]:
-    """把上游模型转成 CT2 int8。"""
+    """把上游模型转成 CT2 int8，并写入 CT2 产物哈希清单。"""
     src_dir = src_dir or (models_dir() / "opus-mt-en-zh-src")
     dest = dest or model_root()
     try:
@@ -107,12 +127,25 @@ def convert(src_dir: Optional[Path] = None, dest: Optional[Path] = None, log=pri
         raise RuntimeError("需要 ctranslate2：%s" % exc)
     if not (src_dir / "config.json").exists():
         raise RuntimeError("源模型目录不完整：%s" % src_dir)
+    if not any((src_dir / name).exists() for name in WEIGHT_PATTERNS):
+        raise RuntimeError(
+            "源模型目录缺少权重文件（%s），请重新下载：%s"
+            % (" / ".join(WEIGHT_PATTERNS), src_dir))
     dest.mkdir(parents=True, exist_ok=True)
     log("正在转换 %s → %s（int8）" % (src_dir, dest))
-    converter = ctranslate2.converters.TransformersConverter(str(src_dir))
+    converter = ctranslate2.converters.TransformersConverter(
+        str(src_dir), copy_files=["source.spm", "target.spm"])
     converter.convert(str(dest), quantization="int8", force=True)
-    log("转换完成")
-    return {"dir": str(dest)}
+    # 兜底：旧版 ctranslate2 会忽略 copy_files，这里补齐分词模型
+    for name in ("source.spm", "target.spm"):
+        target = dest / name
+        if not target.exists() and (src_dir / name).exists():
+            shutil.copyfile(src_dir / name, target)
+            log("补齐 %s" % name)
+    hashes = {name: sha256_file(dest / name) for name in CT2_FILES if (dest / name).exists()}
+    manifest = write_manifest(hashes, dest / MANIFEST_NAME)
+    log("转换完成，CT2 清单：%s" % manifest)
+    return {"dir": str(dest), "files": hashes, "manifest": str(manifest)}
 
 
 class Ct2OpusTranslator(Translator):

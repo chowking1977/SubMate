@@ -1,0 +1,5 @@
+# Windows 批处理与随包说明：原样入库，禁止换行规范化。
+# 用 -text 而不是 text eol=crlf，是为了让 GitHub 的 ZIP 下载也保留 CRLF；
+# 若被规范成 LF，批处理里的 goto/call 标签在部分系统上会失效。
+*.bat -text
+scripts/windows/*.txt -text

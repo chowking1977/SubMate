@@ -62,6 +62,36 @@ python run.py --port 8765       # 固定端口（调试用）
 | `SUBMATE_NO_DIALOG` | 设为 `1` 禁用原生文件对话框 | 未设置 |
 | `SUBMATE_OPENAI_KEY` | 覆盖在线通道密钥（不写入数据库） | 未设置 |
 
+## 3.1 Windows 快速启动（双击即用，不需要命令行）
+
+`scripts/windows/` 里放了给 Windows 单机用户的双击文件：
+
+| 文件 | 用途 |
+| --- | --- |
+| `一键启动SubMate.bat` | 放在 `run.py` 同级目录，双击启动 |
+| `自动查找并启动SubMate.bat` | 不知道装在哪也能用：放到桌面/下载文件夹直接双击 |
+| `检查本地翻译.bat` | 离线翻译环境自检（依赖、模型文件、SHA256、已保存的通道） |
+| `本地翻译配置说明.txt` | 离线翻译的图文顺序说明 |
+| `启动说明.txt` | 双击启动的常见问题 |
+
+`一键启动SubMate.bat` 会：切到脚本所在目录（用 `%~dp0`，不写死盘符）→ 找 `py -3`
+（其次 `python`）→ 没有就提示去 python.org 安装并勾选 “Add Python to PATH”
+（**不会**自动安装系统级 Python）→ 没有 `.venv` 就创建 → 用该解释器
+`pip install -r requirements.txt`（失败会停住显示报错）→ 没有 `models\base.en`
+就设 `SUBMATE_ENGINE=fake` 并提示“当前为演示模式，未加载真实模型”→ 运行 `run.py`，
+非 0 退出码时 `pause` 保留窗口。
+
+`自动查找并启动SubMate.bat` 会依次在 `D:\`、`%USERPROFILE%\Downloads`、
+`Desktop`、`Documents` 下递归找 `run.py`（同目录需有 `requirements.txt`），
+找到第一个就用上面的流程启动；找不到则去找 `SubMate*.zip` 并提示先解压，
+再找不到就提示把文件夹路径发给开发者。
+
+`检查本地翻译.bat` 只读检查、不下载、不联网，输出 `[OK]/[缺失]/[不匹配]` 明细后 `pause`。
+
+这些 `.bat` 以 UTF-8 无 BOM + CRLF 入库，并在 `.gitattributes` 里用 `-text`
+禁止换行规范化（否则从 GitHub 下载 ZIP 后换行被改掉，`goto`/`call` 标签可能失效）。
+如果中文显示成乱码，用记事本「另存为」选 ANSI 覆盖保存即可，不影响功能。
+
 ## 4. 模型下载
 
 ### 4.1 转写模型（faster-whisper）
@@ -91,15 +121,55 @@ huggingface-cli download Systran/faster-whisper-base.en --local-dir models/base.
 `tiny.en` / `base.en` / `small.en` 以及多语的 `tiny/base/small` 都支持，模型缺失时
 `/api/health` 与设置页会直接标出期望路径。
 
-### 4.2 离线翻译模型（ct2-opus，可选）
+### 4.2 本地离线翻译（ct2-opus，英译中，可选）
 
-`Helsinki-NLP/opus-mt-en-zh` → CTranslate2 int8：
+`Helsinki-NLP/opus-mt-en-zh`（CC-BY-4.0）→ CTranslate2 int8，运行时纯本地推理，
+**不发任何网络请求**。仓库不含模型权重，需要一次性准备。
 
-- 在设置页点「下载并转换离线模型」，或调用 `POST /api/translate/setup {"step": "all"}`；
-- 下载后逐个文件记录并校验 SHA256（`models/opus-mt-en-zh-ct2/opus-mt-en-zh.sha256.json`）；
-- 转换产物落在 `models/opus-mt-en-zh-ct2/`，运行时纯本地推理，无网络请求。
+**一次性下载（挑一种）**
 
-上游模型许可 **CC-BY-4.0**，署名信息见 [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md)。
+1. 应用内：设置页「翻译通道」→「下载并转换离线模型」（或
+   `POST /api/translate/setup {"step": "all"}`）。需要联网，并先装
+   `pip install -r requirements-extra.txt`；转换还要 `transformers` + `torch`。
+2. 手动兜底：在任意一台能联网的机器上按上一步准备好，把整个
+   `models/opus-mt-en-zh-ct2/` 目录用 U 盘拷到离线机器的同名位置。
+
+**放置目录与文件**
+
+```
+models/
+├── opus-mt-en-zh-src/                 # 下载暂存（转换完可删）
+│   ├── config.json
+│   ├── pytorch_model.bin              # 或 model.safetensors
+│   ├── source.spm / target.spm / vocab.json
+│   └── opus-mt-en-zh-upstream.sha256.json   # 上游文件哈希，仅用于核对下载内容
+└── opus-mt-en-zh-ct2/                 # 运行时实际加载这里
+    ├── model.bin
+    ├── config.json
+    ├── shared_vocabulary.json
+    ├── source.spm
+    ├── target.spm
+    └── opus-mt-en-zh.sha256.json      # CT2 产物自身哈希，用于自检
+```
+
+两份清单用途不同：上游清单放下载目录、记录下载内容；产物清单放 CT2 目录、
+记录转换后的文件。`config.json` 在转换时会被重写，所以**不能**拿上游哈希去比产物。
+
+**设置页操作**
+
+1. 「设置」→「翻译通道」→ 通道下拉选 `ct2-opus（离线）`（字段 `translate_channel`）；
+2. 点「保存设置」（写入 `data/submate.db` 的 settings 表，不保存不生效）；
+3. 回「字幕编辑」选中项目 → 点「翻译」→ 完成后出现「译文」列；
+4. 导出选「双语 SRT / 双语 ASS」，可切中英顺序。
+
+**断网验证**
+
+通道显示 `ct2-opus`、页面不出现 Base URL / API Key 输入框 → 拔掉网线或关 Wi-Fi
+后再点一次「翻译」，仍然成功即证明完全离线。也可直接双击
+`scripts/windows/检查本地翻译.bat`：它显示依赖、5 个模型文件、SHA256 与已保存通道。
+
+上游模型许可 **CC-BY-4.0**，署名：`Helsinki-NLP/opus-mt-en-zh (CC-BY-4.0)`，
+详见 [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md)。
 
 ## 5. 使用流程
 
@@ -177,12 +247,13 @@ huggingface-cli download Systran/faster-whisper-base.en --local-dir models/base.
 ## 9. 测试
 
 ```bash
-pytest                     # 90 passed（另有 1 个长音频压测默认跳过）
+pytest                     # 97 passed（另有 1 个长音频压测默认跳过）
 SUBMATE_SLOW=1 pytest tests/test_long_hour.py -q -s   # 1 小时音频压测
 ```
 
 覆盖：断句规则、SRT/ASS（含 ffmpeg 真实解析）、校验、假管线、批量 20 文件、
-编辑器全部操作、翻译三通道与句群回填、术语占位符、UTF-8 BOM、取消与重试。
+编辑器全部操作、翻译三通道与句群回填、术语占位符、UTF-8 BOM、取消与重试，
+以及离线翻译模型准备链路（清单写目录、权重白名单、`copy_files`、转换后就绪、产物哈希）。
 所有数字都来自真实运行；ASR 用确定性假引擎（`FakeEngine`）代替真模型，
 但音频解码、ffmpeg、SQLite、HTTP、导出解析都是真实链路。
 
@@ -191,7 +262,9 @@ SUBMATE_SLOW=1 pytest tests/test_long_hour.py -q -s   # 1 小时音频压测
 - 本机没有可用 GPU 时只跑 CPU int8；`small` 在长音频上会比 `base.en` 慢数倍；
 - 本仓库不带模型权重，首次使用必须自己放 `models/base.en`；本沙箱无法访问
   HuggingFace，因此未用真模型跑过端到端，测试使用假引擎；
-- `ct2-opus` 通道的下载/转换需要额外依赖与联网，仓库内未包含转换产物；
+- `ct2-opus` 的下载/转换需要额外依赖与联网；本沙箱访问不了 HuggingFace，
+  真实下载与真实转换未验证，只用假 `snapshot_download` / 假 `TransformersConverter`
+  覆盖了清单写入、权重白名单、`copy_files`、转换后就绪与哈希校验；
 - 在线通道只实现 `/chat/completions`，不做流式；逐句群请求，吞吐取决于服务端；
 - 断句是规则+打分的启发式方法，遇到重叠说话、强口音、无标点长句仍需人工微调；
 - ASS 只输出基础样式（两种字号/对齐），不做花字、卡拉 OK、特效；
