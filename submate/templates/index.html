@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SubMate · 本地双语字幕生成器</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">SM</span>
+      <div>
+        <h1>SubMate</h1>
+        <p class="sub">本地双语字幕生成器 · 离线优先</p>
+      </div>
+    </div>
+    <div class="chips" id="statusChips"></div>
+    <div class="topbar-actions">
+      <button class="btn ghost" id="btnRefresh">刷新</button>
+      <button class="btn" id="btnNewProject">导入文件</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="panel">
+        <h2>项目</h2>
+        <ul class="project-list" id="projectList"></ul>
+      </div>
+      <div class="panel">
+        <h2>说明</h2>
+        <p class="hint">当前版本（M1）支持单文件转写与英文 SRT/ASS 导出；
+          批量、编辑器与翻译将在后续版本加入。</p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="empty" id="editorEmpty">
+        <h3>还没有选中项目</h3>
+        <p>用「导入文件」登记一个本地媒体文件（绝对路径），然后点「开始转写」。</p>
+      </div>
+
+      <div id="editorBody" class="hidden">
+        <div class="project-head">
+          <div>
+            <h2 id="projectTitle">—</h2>
+            <p class="meta" id="projectMeta"></p>
+          </div>
+          <div class="project-actions">
+            <select id="modelSelect"></select>
+            <button class="btn" id="btnTranscribe">开始转写</button>
+            <button class="btn ghost" id="btnCancelJob" disabled>取消任务</button>
+          </div>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress"><div class="bar" id="jobBar"></div></div>
+          <p class="meta" id="jobMessage">空闲</p>
+        </div>
+
+        <div class="toolbar">
+          <div class="tool-group">
+            <span class="label">导出</span>
+            <select id="exportKind">
+              <option value="srt_en">英文 SRT</option>
+              <option value="ass_en">英文 ASS</option>
+            </select>
+            <button class="btn" id="btnExport">导出</button>
+          </div>
+        </div>
+
+        <div class="export-log" id="exportLog"></div>
+
+        <div class="table-wrap">
+          <table class="cue-table">
+            <thead>
+              <tr>
+                <th class="col-idx">#</th>
+                <th class="col-time">开始</th>
+                <th class="col-time">结束</th>
+                <th>文本</th>
+              </tr>
+            </thead>
+            <tbody id="cueBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="modal hidden" id="modalNew">
+  <div class="modal-box">
+    <h2>导入媒体文件</h2>
+    <p class="hint">选择本地文件，或直接粘贴绝对路径。文件不会被复制或上传。</p>
+    <div class="row">
+      <input id="newPath" placeholder="D:\media\lecture.mp4">
+      <button class="btn ghost" id="btnPickFile">浏览…</button>
+    </div>
+    <input id="newName" placeholder="项目名（可选）">
+    <p class="hint" id="pickHint"></p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnNewCancel">取消</button>
+      <button class="btn" id="btnNewConfirm">导入</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script src="/static/js/api.js"></script>
+<script src="/static/js/app.js"></script>
+</body>
+</html>

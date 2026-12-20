@@ -1,0 +1,13 @@
+"""蓝图注册入口。"""
+from __future__ import annotations
+
+from flask import Flask
+
+from . import exporting, jobs, projects, system
+
+
+def register_all(app: Flask) -> None:
+    app.register_blueprint(system.bp)
+    app.register_blueprint(projects.bp)
+    app.register_blueprint(jobs.bp)
+    app.register_blueprint(exporting.bp)

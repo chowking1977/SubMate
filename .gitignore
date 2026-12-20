@@ -1,0 +1,52 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+
+# ---- 构建产物 ----
+build/
+dist/
+*.spec
+
+# ---- 离线模型（体积大，不入库）----
+models/
+!models/.gitkeep
+
+# ---- 运行数据 ----
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+*.log
+server.json
+server.lock
+
+# ---- 测试音频与导出产物 ----
+testdata/
+exports/
+export/
+out/
+*.srt
+*.ass
+
+# ---- 密钥与签名 ----
+.env
+.env.*
+*.key
+*.pem
+secrets.*
+keystore/
+*.jks
+
+# ---- 系统与编辑器 ----
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
