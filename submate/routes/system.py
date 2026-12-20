@@ -15,6 +15,7 @@ from ..config import (
 )
 from ..core import audio, db
 from ..core.asr import engine_status
+from ..translate import available_channels
 from .common import error, json_body, truthy
 
 PKG_DIR = Path(__file__).resolve().parent.parent
@@ -65,6 +66,7 @@ def health():
         "asr_models": list(ASR_MODELS),
         "engine": engine_status(cfg.get("asr_model", "base.en")),
         "media_exts": list(MEDIA_EXTS),
+        "channels": [c["channel"] for c in available_channels(cfg)],
     })
 
 
@@ -76,6 +78,7 @@ def get_settings():
     return jsonify({
         "settings": cfg,
         "engine": engine_status(cfg.get("asr_model", "base.en")),
+        "channels": available_channels(cfg),
     })
 
 
@@ -101,7 +104,7 @@ def put_settings():
         # 关闭在线通道后清掉确认标记，下次启用需要重新确认
         values["online_confirmed"] = "0"
     cfg = db.set_settings(values)
-    return jsonify({"settings": cfg})
+    return jsonify({"settings": cfg, "channels": available_channels(cfg)})
 
 
 @bp.post("/api/system/pick-file")

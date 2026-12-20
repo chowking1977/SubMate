@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from flask import Flask
 
-from . import batch, editor, exporting, jobs, projects, system
+from . import batch, editor, exporting, jobs, projects, system, translation
 
 
 def register_all(app: Flask) -> None:
@@ -13,3 +13,4 @@ def register_all(app: Flask) -> None:
     app.register_blueprint(editor.bp)
     app.register_blueprint(exporting.bp)
     app.register_blueprint(batch.bp)
+    app.register_blueprint(translation.bp)

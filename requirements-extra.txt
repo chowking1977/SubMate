@@ -1,0 +1,7 @@
+# 可选依赖：仅离线翻译通道（ct2-opus）需要
+ctranslate2>=4.0
+sentencepiece>=0.1.99
+huggingface_hub>=0.20
+# 仅模型转换（TransformersConverter）需要，转换完可卸载
+transformers>=4.36
+torch>=2.0

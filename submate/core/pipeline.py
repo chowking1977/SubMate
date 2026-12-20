@@ -157,6 +157,10 @@ class JobManager:
         try:
             if job["kind"] == "transcribe":
                 self._run_transcribe(job, reporter, token)
+            elif job["kind"] == "translate":
+                self._run_translate(job, reporter, token)
+            elif job["kind"] == "model-setup":
+                self._run_model_setup(job, reporter, token)
             else:
                 raise ValueError("未知任务类型：%s" % job["kind"])
         except Cancelled:
@@ -267,6 +271,73 @@ class JobManager:
                     os.unlink(wav_path)
                 except OSError:
                     pass
+
+    # -------------------------------------------------------------- 翻译
+    def _run_translate(self, job: Dict[str, Any], reporter: ProgressReporter,
+                       token: CancelToken) -> None:
+        from .. import translate as translate_pkg
+        params = job["params"] or {}
+        project_id = job["project_id"]
+        project = db.get_project(project_id)
+        if project is None:
+            raise ValueError("项目不存在")
+        cfg = db.get_settings()
+        channel = params.get("channel") or cfg.get("translate_channel") or "none"
+        segments = db.list_segments(project_id)
+        if not segments:
+            raise ValueError("项目还没有字幕，请先转写")
+        db.update_project(project_id, status="translating", error=None)
+        translator = translate_pkg.get_translator(channel, cfg)
+        status = translator.is_ready()
+        if not status.get("ready"):
+            raise ValueError("翻译通道不可用：%s" % status.get("detail"))
+        reporter.set(0.02, "翻译通道 %s" % channel, force=True)
+        entries = db.list_glossary()
+        result = translate_pkg.translate_segments(
+            segments, translator, entries,
+            progress=lambda value, msg: reporter.set(0.05 + value * 0.9, msg),
+            cancel_check=token.raise_if_cancelled,
+        )
+        token.raise_if_cancelled()
+        updates = []
+        for i, seg in enumerate(segments):
+            item = dict(seg)
+            item["translation"] = result["translations"].get(i, "")
+            updates.append(item)
+        db.bulk_set_segments(project_id, updates)
+        db.update_project(project_id, status="ready", error=None)
+        db.update_job(job["id"], result={
+            "channel": channel, "groups": result["groups"],
+            "translated": result["translated"], "low_quality": result["low_quality"],
+        })
+        reporter.set(1.0, "完成：%d 个句群" % result["groups"], force=True)
+
+    # -------------------------------------------------------------- 模型准备
+    def _run_model_setup(self, job: Dict[str, Any], reporter: ProgressReporter,
+                         token: CancelToken) -> None:
+        from ..translate import ct2_opus
+        params = job["params"] or {}
+        step = params.get("step", "all")
+        reporter.set(0.02, "准备离线翻译模型", force=True)
+        logs: List[str] = []
+        if step in ("download", "all"):
+            token.raise_if_cancelled()
+            reporter.set(0.1, "下载 opus-mt-en-zh")
+            ct2_opus.download(log=logs.append)
+        if step in ("convert", "all"):
+            token.raise_if_cancelled()
+            reporter.set(0.6, "转换为 CT2 int8")
+            ct2_opus.convert(log=logs.append)
+        token.raise_if_cancelled()
+        report = ct2_opus.verify_files()
+        db.update_job(job["id"], result={
+            "logs": logs[-20:], "verify": {
+                "ok": report["ok"], "missing": report["missing"],
+                "mismatch": report["mismatch"], "untracked": report["untracked"],
+            },
+        })
+        reporter.set(1.0, "模型就绪", force=True)
+
 
 # ------------------------------------------------------------------ 批量
 
