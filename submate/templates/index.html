@@ -71,6 +71,7 @@
           <div class="progress-wrap">
             <div class="progress"><div class="bar" id="jobBar"></div></div>
             <p class="meta" id="jobMessage">空闲</p>
+            <p class="warn hidden" id="translateHint"></p>
           </div>
 
           <div class="toolbar">
@@ -180,9 +181,14 @@
               <p class="warn">启用后字幕文本会发送到上述地址；云端 API 会离开本机。密钥不会写入日志。</p>
             </div>
             <div class="row">
-              <button class="btn ghost" id="btnSetupOpus">下载并转换离线模型</button>
+              <button class="btn ghost" id="btnSetupOpus">准备离线模型</button>
+              <button class="btn ghost" id="btnOpusCheck">重新检查</button>
             </div>
             <p class="hint" id="opusStatus"></p>
+            <p class="hint" id="opusDeps"></p>
+            <p class="hint">未就绪时点「准备离线模型」会联网下载 opus-mt-en-zh 并转换为 CT2（约 80 MB），
+              需要先装好 <code>requirements-extra.txt</code> 里的依赖；不想装 torch 也能在别的机器转换好后
+              把整个 <code>models/opus-mt-en-zh-ct2</code> 目录拷过来。</p>
           </div>
 
           <div class="panel">

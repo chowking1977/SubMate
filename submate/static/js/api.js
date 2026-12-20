@@ -29,6 +29,7 @@
     saveSettings: (body) => request('PUT', '/api/settings', body),
     channels: () => request('GET', '/api/channels'),
     setupOpus: (step) => request('POST', '/api/translate/setup', { step: step || 'all' }),
+    opusStatus: () => request('GET', '/api/translate/setup'),
 
     projects: () => request('GET', '/api/projects'),
     project: (id) => request('GET', '/api/projects/' + id),

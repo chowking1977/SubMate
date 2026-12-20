@@ -319,19 +319,31 @@ class JobManager:
         params = job["params"] or {}
         step = params.get("step", "all")
         reporter.set(0.02, "准备离线翻译模型", force=True)
+        missing = ct2_opus.missing_deps(step)
+        if missing:
+            raise RuntimeError(
+                "缺少依赖：%s。请运行 %s，或%s"
+                % ("、".join(missing), ct2_opus.INSTALL_HINT, ct2_opus.MANUAL_HINT))
         logs: List[str] = []
         if step in ("download", "all"):
             token.raise_if_cancelled()
-            reporter.set(0.1, "下载 opus-mt-en-zh")
+            reporter.set(0.1, "下载 opus-mt-en-zh（约 300 MB）")
             ct2_opus.download(log=logs.append)
         if step in ("convert", "all"):
             token.raise_if_cancelled()
             reporter.set(0.6, "转换为 CT2 int8")
             ct2_opus.convert(log=logs.append)
         token.raise_if_cancelled()
+        reporter.set(0.95, "校验 CT2 产物")
         report = ct2_opus.verify_files()
+        if not report["ok"]:
+            raise RuntimeError(
+                "模型校验未通过：缺少 %s；哈希不匹配 %s。%s"
+                % ("、".join(report["missing"]) or "无",
+                   "、".join(m["name"] for m in report["mismatch"]) or "无",
+                   ct2_opus.MANUAL_HINT))
         db.update_job(job["id"], result={
-            "logs": logs[-20:], "verify": {
+            "logs": logs[-20:], "ready": True, "verify": {
                 "ok": report["ok"], "missing": report["missing"],
                 "mismatch": report["mismatch"], "untracked": report["untracked"],
             },

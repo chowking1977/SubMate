@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -22,9 +23,29 @@ HF_REPO = "Helsinki-NLP/opus-mt-en-zh"
 LICENSE = "CC-BY-4.0"
 ATTRIBUTION = "Helsinki-NLP/opus-mt-en-zh (CC-BY-4.0)"
 
-# 转换产物（在 CT2 目录里）；is_ready 依赖 model.bin 与两个 spm、共享词表
+# 运行时实际需要的文件（缺一个都不能推理）
+RUNTIME_FILES = ("model.bin", "source.spm", "target.spm", "shared_vocabulary.json")
+# 转换产物（在 CT2 目录里）
 CT2_FILES = ("model.bin", "config.json", "shared_vocabulary.json", "source.spm", "target.spm")
 REQUIRED_FILES = CT2_FILES
+
+# 依赖 → 用途；用于把「为什么没就绪」讲清楚
+DEPENDENCIES = (
+    ("huggingface_hub", "下载"),
+    ("ctranslate2", "转换与推理"),
+    ("sentencepiece", "推理分词"),
+    ("transformers", "转换"),
+    ("torch", "转换"),
+)
+STEP_DEPS = {
+    "download": ("huggingface_hub",),
+    "convert": ("ctranslate2", "transformers", "torch"),
+    "all": ("huggingface_hub", "ctranslate2", "sentencepiece", "transformers", "torch"),
+}
+INSTALL_HINT = "pip install -r requirements-extra.txt"
+SIZE_HINT = "上游约 300 MB，转换后约 80 MB；转换需 2–3 GB 磁盘"
+MANUAL_HINT = "也可在别的机器转换好后，把 models/opus-mt-en-zh-ct2 整个目录拷过来"
+
 
 # 两份清单用途不同，不要混用：
 #   MANIFEST_NAME           记录 CT2 产物自身的哈希（转换后写入 CT2 目录，用于自检）
@@ -39,6 +60,56 @@ ALLOW_PATTERNS = ["*.json", "*.spm", "*.txt", "*.bin", "*.safetensors"]
 
 def model_root() -> Path:
     return Path(os.environ.get("SUBMATE_OPUS_DIR") or (models_dir() / "opus-mt-en-zh-ct2"))
+
+
+def _short(exc: BaseException, limit: int = 200) -> str:
+    text = str(exc).strip()
+    text = text.splitlines()[0] if text else exc.__class__.__name__
+    return text[:limit]
+
+
+def _has_module(name: str) -> bool:
+    """只用 find_spec 探测，不真正 import（torch 很重）。"""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def missing_deps(step: Optional[str] = None) -> List[str]:
+    """按步骤检查依赖；step=None 表示全部（用于状态展示）。"""
+    if step is None:
+        names = [name for name, _ in DEPENDENCIES]
+    else:
+        names = list(STEP_DEPS.get(step) or [name for name, _ in DEPENDENCIES])
+    return [name for name in names if not _has_module(name)]
+
+
+def missing_runtime_files(root: Optional[Path] = None) -> List[str]:
+    root = Path(root) if root else model_root()
+    return [name for name in RUNTIME_FILES if not (root / name).exists()]
+
+
+def setup_status(root: Optional[Path] = None) -> Dict[str, Any]:
+    """离线通道的准备工作状态：缺哪些文件、缺哪些依赖、下一步该做什么。"""
+    root = Path(root) if root else model_root()
+    missing = missing_runtime_files(root)
+    deps = missing_deps()
+    return {
+        "channel": "ct2-opus",
+        "ready": not missing,
+        "path": str(root),
+        "src_dir": str(models_dir() / "opus-mt-en-zh-src"),
+        "missing_files": missing,
+        "missing_deps": deps,
+        "can_prepare": not deps,
+        "install_hint": INSTALL_HINT,
+        "size_hint": SIZE_HINT,
+        "manual_hint": MANUAL_HINT,
+        "attribution": ATTRIBUTION,
+        "license": LICENSE,
+    }
+
 
 
 def sha256_file(path: Path) -> str:
@@ -96,13 +167,19 @@ def download(dest: Optional[Path] = None, log=print) -> Dict[str, Any]:
         from huggingface_hub import snapshot_download
     except ImportError as exc:
         raise RuntimeError(
-            "需要 huggingface_hub（pip install huggingface_hub）：%s" % exc)
+            "下载失败：缺少 huggingface_hub（%s）。请运行 %s，或改用离线拷贝：%s"
+            % (_short(exc), INSTALL_HINT, MANUAL_HINT))
     log("正在下载 %s → %s" % (HF_REPO, dest))
-    snapshot_download(
-        repo_id=HF_REPO,
-        local_dir=str(dest),
-        allow_patterns=list(ALLOW_PATTERNS),
-    )
+    try:
+        snapshot_download(
+            repo_id=HF_REPO,
+            local_dir=str(dest),
+            allow_patterns=list(ALLOW_PATTERNS),
+        )
+    except Exception as exc:  # 网络、代理、鉴权、磁盘都会在这里冒出来
+        raise RuntimeError(
+            "下载失败（网络/代理/磁盘）：%s。可重试，或改用离线拷贝：%s"
+            % (_short(exc), MANUAL_HINT))
     hashes = {}
     for item in sorted(dest.rglob("*")):
         if item.is_file() and item.name not in (MANIFEST_NAME, UPSTREAM_MANIFEST_NAME):
@@ -110,32 +187,48 @@ def download(dest: Optional[Path] = None, log=print) -> Dict[str, Any]:
     manifest = write_manifest(hashes, dest / UPSTREAM_MANIFEST_NAME)
     if not any(name in hashes for name in WEIGHT_PATTERNS):
         raise RuntimeError(
-            "下载结果里没有权重文件（%s），无法转换；请检查网络或上游仓库：%s"
-            % (" / ".join(WEIGHT_PATTERNS), dest))
+            "下载结果里没有权重文件（%s），无法转换；请检查网络或上游仓库：%s｜%s"
+            % (" / ".join(WEIGHT_PATTERNS), dest, MANUAL_HINT))
     log("下载完成，共 %d 个文件，上游清单：%s" % (len(hashes), manifest))
     return {"dir": str(dest), "files": hashes, "manifest": str(manifest)}
 
 
 def convert(src_dir: Optional[Path] = None, dest: Optional[Path] = None, log=print
             ) -> Dict[str, Any]:
-    """把上游模型转成 CT2 int8，并写入 CT2 产物哈希清单。"""
+    """把上游模型转成 CT2 int8，写产物清单，转完自检是否可推理。"""
     src_dir = src_dir or (models_dir() / "opus-mt-en-zh-src")
     dest = dest or model_root()
+    missing = missing_deps("convert")
+    if missing:
+        raise RuntimeError(
+            "转换失败：缺少依赖 %s。请运行 %s（torch 约 2 GB）｜%s"
+            % ("、".join(missing), INSTALL_HINT, MANUAL_HINT))
     try:
         import ctranslate2
     except ImportError as exc:
-        raise RuntimeError("需要 ctranslate2：%s" % exc)
+        raise RuntimeError("转换失败：无法导入 ctranslate2（%s）" % _short(exc))
     if not (src_dir / "config.json").exists():
-        raise RuntimeError("源模型目录不完整：%s" % src_dir)
+        raise RuntimeError(
+            "转换失败：源模型目录不完整（%s），请先执行下载" % src_dir)
     if not any((src_dir / name).exists() for name in WEIGHT_PATTERNS):
         raise RuntimeError(
-            "源模型目录缺少权重文件（%s），请重新下载：%s"
+            "转换失败：源目录缺少权重（%s），请重新下载：%s"
             % (" / ".join(WEIGHT_PATTERNS), src_dir))
     dest.mkdir(parents=True, exist_ok=True)
+    free_mb = shutil.disk_usage(str(dest)).free // (1 << 20)
+    if free_mb < 800:
+        raise RuntimeError(
+            "转换失败：磁盘空间不足（%s 所在分区仅剩 %d MB，至少需要约 800 MB）"
+            % (dest, free_mb))
     log("正在转换 %s → %s（int8）" % (src_dir, dest))
     converter = ctranslate2.converters.TransformersConverter(
         str(src_dir), copy_files=["source.spm", "target.spm"])
-    converter.convert(str(dest), quantization="int8", force=True)
+    try:
+        converter.convert(str(dest), quantization="int8", force=True)
+    except Exception as exc:
+        raise RuntimeError(
+            "转换失败：%s。常见原因：缺少 torch/transformers、磁盘或内存不足｜%s"
+            % (_short(exc), MANUAL_HINT))
     # 兜底：旧版 ctranslate2 会忽略 copy_files，这里补齐分词模型
     for name in ("source.spm", "target.spm"):
         target = dest / name
@@ -144,6 +237,11 @@ def convert(src_dir: Optional[Path] = None, dest: Optional[Path] = None, log=pri
             log("补齐 %s" % name)
     hashes = {name: sha256_file(dest / name) for name in CT2_FILES if (dest / name).exists()}
     manifest = write_manifest(hashes, dest / MANIFEST_NAME)
+    still_missing = missing_runtime_files(dest)
+    if still_missing:
+        raise RuntimeError(
+            "转换结束但产物不完整：缺少 %s（%s）。请查看日志或改用离线拷贝：%s"
+            % ("、".join(still_missing), dest, MANUAL_HINT))
     log("转换完成，CT2 清单：%s" % manifest)
     return {"dir": str(dest), "files": hashes, "manifest": str(manifest)}
 
@@ -161,14 +259,18 @@ class Ct2OpusTranslator(Translator):
         self._tgt_sp = None
 
     def is_ready(self) -> Dict[str, Any]:
-        missing = [n for n in ("model.bin", "source.spm", "target.spm", "shared_vocabulary.json")
-                   if not (self.root / n).exists()]
-        detail = "未转换：缺少 %s" % ", ".join(missing) if missing else "就绪"
+        missing = missing_runtime_files(self.root)
+        if missing:
+            detail = ("未就绪：缺少 %s。请到设置页点「准备离线模型」，或%s"
+                      % ("、".join(missing), MANUAL_HINT))
+        else:
+            detail = "就绪"
         return {
             "ready": not missing,
             "detail": detail,
             "channel": self.channel,
             "path": str(self.root),
+            "missing_files": missing,
             "attribution": ATTRIBUTION,
             "license": LICENSE,
         }

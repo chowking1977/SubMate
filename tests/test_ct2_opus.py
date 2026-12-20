@@ -52,6 +52,9 @@ def _fake_hf(monkeypatch, files):
 
 def _fake_converter(monkeypatch, seen, writes_spm: bool = False):
     """伪造 TransformersConverter：只写 CT2 产物，默认不写 spm。"""
+    # 依赖探测按“已安装”处理（本用例注入的是假模块，find_spec 看不到）
+    monkeypatch.setattr(ct2_opus, "_has_module", lambda name: True)
+
     class FakeConverter:
         def __init__(self, model_path, copy_files=None):
             seen["model_path"] = model_path

@@ -331,6 +331,7 @@
         } else {
           await refreshProject();
           await loadProjects();
+          await refreshOpus();
           if (data.job.status === 'failed') toast('任务失败：' + (data.job.error || ''), true);
           if (data.job.status === 'done') toast('任务完成');
         }
@@ -375,12 +376,22 @@
   async function startTranslate() {
     if (!state.pid) return;
     const channel = (state.settings.settings || {}).translate_channel || 'none';
+    $('#translateHint').classList.add('hidden');
     try {
       const data = await API.translate(state.pid, channel);
       state.job = data.job;
       renderJob();
       pollJob(data.job.id);
     } catch (e) {
+      const payload = e.payload || {};
+      if (payload.needs_setup) {
+        renderOpus(payload.setup);
+        $('#translateHint').textContent = e.message;
+        $('#translateHint').classList.remove('hidden');
+        switchTab('settings');
+        toast('离线翻译还没准备好，已切到设置页：点「准备离线模型」', true);
+        return;
+      }
       toast(e.message, true);
     }
   }
@@ -476,10 +487,47 @@
         '<div class="meta">' + esc(extra) + '</div></div>';
     }).join('');
     const opus = channels.find((c) => c.channel === 'ct2-opus');
-    $('#opusStatus').textContent = opus ? (opus.path + ' · ' + (opus.license || '')) : '';
+    if (opus) { state.opusDetail = opus.detail || ''; }
     const online = state.settings.settings && state.settings.settings.translate_channel === 'openai-compatible';
     $('#onlineBox').style.display = ($('#setChannel').value === 'openai-compatible') ? '' : 'none';
     void online;
+  }
+
+  /* 离线翻译准备状态：缺什么、下一步点哪里，都在这里说清楚 */
+  function renderOpus(setup) {
+    state.opus = setup || null;
+    if (!setup) { return; }
+    const ready = !!setup.ready;
+    $('#opusStatus').textContent = '状态：' + (ready ? '就绪' : '未就绪') +
+      ' · ' + (setup.path || '') + (ready ? ' · ' + (setup.attribution || '') : '');
+    const lines = [];
+    if (!ready && setup.missing_files && setup.missing_files.length) {
+      lines.push('缺少文件：' + setup.missing_files.join('、'));
+    }
+    if (!ready && setup.missing_deps && setup.missing_deps.length) {
+      lines.push('缺少依赖：' + setup.missing_deps.join('、'));
+    }
+    if (!ready) {
+      if (setup.missing_deps && setup.missing_deps.length) {
+        lines.push('先在命令行运行：' + setup.install_hint + '（其中 torch 约 2 GB），然后点上面的按钮');
+      } else {
+        lines.push('依赖已齐全，点「准备离线模型」联网下载并转换：' + (setup.size_hint || ''));
+      }
+      if (setup.manual_hint) { lines.push('兜底：' + setup.manual_hint); }
+    } else {
+      lines.push('许可：' + (setup.attribution || ''));
+    }
+    $('#opusDeps').textContent = lines.join(' ｜ ');
+    $('#btnSetupOpus').textContent = ready ? '重新准备离线模型' : '准备离线模型';
+  }
+
+  async function refreshOpus() {
+    try {
+      const data = await API.opusStatus();
+      renderOpus(data.setup);
+    } catch (e) {
+      $('#opusDeps').textContent = '读取离线翻译状态失败：' + e.message;
+    }
   }
 
   async function saveSettings() {
@@ -511,6 +559,7 @@
       fillSettings(Object.assign({}, state.settings, {
         settings: data.settings, channels: data.channels,
       }));
+      await refreshOpus();
       $('#settingsHint').textContent = '已保存 ' + new Date().toLocaleTimeString();
       toast('设置已保存');
       await loadHealth();
@@ -641,6 +690,7 @@
     await loadHealth();
     try {
       fillSettings(await API.settings());
+      await refreshOpus();
     } catch (e) {
       toast('读取设置失败：' + e.message, true);
     }
@@ -733,9 +783,18 @@
     $('#btnSetupOpus').addEventListener('click', async () => {
       try {
         const data = await API.setupOpus('all');
-        toast('已加入模型准备任务');
+        renderOpus(data.setup);
+        toast('已加入模型准备任务，进度见上方进度条');
         pollJob(data.job.id);
-      } catch (e) { toast(e.message, true); }
+      } catch (e) {
+        const payload = e.payload || {};
+        if (payload.setup) { renderOpus(payload.setup); }
+        toast(e.message, true);
+      }
+    });
+    $('#btnOpusCheck').addEventListener('click', async () => {
+      await refreshOpus();
+      toast('已重新检查离线翻译状态');
     });
 
     $('#btnGlossSave').addEventListener('click', addGlossary);
