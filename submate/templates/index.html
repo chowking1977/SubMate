@@ -18,7 +18,7 @@
     </div>
     <div class="chips" id="statusChips"></div>
     <div class="topbar-actions">
-      <button class="btn ghost" id="btnRefresh">刷新</button>
+      <button class="btn ghost" id="btnRefresh" title="刷新">刷新</button>
       <button class="btn" id="btnNewProject">导入文件</button>
     </div>
   </header>
@@ -30,63 +30,186 @@
         <ul class="project-list" id="projectList"></ul>
       </div>
       <div class="panel">
-        <h2>说明</h2>
-        <p class="hint">当前版本（M1）支持单文件转写与英文 SRT/ASS 导出；
-          批量、编辑器与翻译将在后续版本加入。</p>
+        <h2>批量导入</h2>
+        <p class="hint">每行一个本地绝对路径，串行排队转写。</p>
+        <textarea id="batchPaths" rows="4" placeholder="D:\media\lecture01.mp4&#10;D:\media\lecture02.mp4"></textarea>
+        <div class="row">
+          <select id="batchModel"></select>
+          <button class="btn" id="btnBatch">加入队列</button>
+        </div>
+        <p class="hint" id="batchHint"></p>
       </div>
     </aside>
 
     <main class="main">
-      <div class="empty" id="editorEmpty">
-        <h3>还没有选中项目</h3>
-        <p>用「导入文件」登记一个本地媒体文件（绝对路径），然后点「开始转写」。</p>
-      </div>
+      <nav class="tabs">
+        <button class="tab active" data-tab="editor">字幕编辑</button>
+        <button class="tab" data-tab="queue">批量队列</button>
+        <button class="tab" data-tab="settings">设置</button>
+        <button class="tab" data-tab="glossary">术语表</button>
+      </nav>
 
-      <div id="editorBody" class="hidden">
-        <div class="project-head">
-          <div>
-            <h2 id="projectTitle">—</h2>
-            <p class="meta" id="projectMeta"></p>
+      <section class="tab-panel active" id="panel-editor">
+        <div class="empty" id="editorEmpty">
+          <h3>还没有选中项目</h3>
+          <p>用「导入文件」登记一个本地媒体文件（绝对路径），然后点「开始转写」。</p>
+        </div>
+        <div id="editorBody" class="hidden">
+          <div class="project-head">
+            <div>
+              <h2 id="projectTitle">—</h2>
+              <p class="meta" id="projectMeta"></p>
+            </div>
+            <div class="project-actions">
+              <select id="modelSelect"></select>
+              <button class="btn" id="btnTranscribe">开始转写</button>
+              <button class="btn ghost" id="btnCancelJob" disabled>取消任务</button>
+              <button class="btn ghost" id="btnTranslate">翻译</button>
+            </div>
           </div>
-          <div class="project-actions">
-            <select id="modelSelect"></select>
-            <button class="btn" id="btnTranscribe">开始转写</button>
-            <button class="btn ghost" id="btnCancelJob" disabled>取消任务</button>
+
+          <div class="progress-wrap">
+            <div class="progress"><div class="bar" id="jobBar"></div></div>
+            <p class="meta" id="jobMessage">空闲</p>
+          </div>
+
+          <div class="toolbar">
+            <div class="tool-group">
+              <span class="label">全局偏移</span>
+              <input type="number" id="offsetMs" step="50" value="0" class="num">
+              <span class="unit">ms</span>
+              <button class="btn tiny" id="btnOffset">应用</button>
+            </div>
+            <div class="tool-group">
+              <span class="label">校验</span>
+              <span id="issueSummary" class="badge ok">无问题</span>
+              <button class="btn tiny ghost" id="btnNextIssue">下一个问题</button>
+            </div>
+            <div class="tool-group">
+              <span class="label">导出</span>
+              <select id="exportKind">
+                <option value="srt_en">英文 SRT</option>
+                <option value="ass_en">英文 ASS</option>
+                <option value="srt_bi">双语 SRT</option>
+                <option value="ass_bi">双语 ASS</option>
+              </select>
+              <select id="exportOrder">
+                <option value="en_first">英上中下</option>
+                <option value="zh_first">中上英下</option>
+              </select>
+              <button class="btn" id="btnExport">导出</button>
+            </div>
+            <div class="tool-group">
+              <button class="btn ghost" id="btnAddCue">新增字幕</button>
+              <button class="btn ghost" id="btnAddGlossary">术语</button>
+            </div>
+          </div>
+
+          <div class="export-log" id="exportLog"></div>
+
+          <div class="table-wrap">
+            <table class="cue-table">
+              <thead>
+                <tr>
+                  <th class="col-idx">#</th>
+                  <th class="col-time">开始</th>
+                  <th class="col-time">结束</th>
+                  <th>文本</th>
+                  <th>译文</th>
+                  <th class="col-flag">校验</th>
+                  <th class="col-act">操作</th>
+                </tr>
+              </thead>
+              <tbody id="cueBody"></tbody>
+            </table>
           </div>
         </div>
+      </section>
 
-        <div class="progress-wrap">
-          <div class="progress"><div class="bar" id="jobBar"></div></div>
-          <p class="meta" id="jobMessage">空闲</p>
-        </div>
-
-        <div class="toolbar">
-          <div class="tool-group">
-            <span class="label">导出</span>
-            <select id="exportKind">
-              <option value="srt_en">英文 SRT</option>
-              <option value="ass_en">英文 ASS</option>
-            </select>
-            <button class="btn" id="btnExport">导出</button>
+      <section class="tab-panel" id="panel-queue">
+        <div class="panel-head">
+          <h2>批量队列</h2>
+          <div class="row">
+            <button class="btn ghost" id="btnQueueCancel">取消全部</button>
+            <button class="btn ghost" id="btnQueueRetry">重试失败</button>
           </div>
         </div>
+        <table class="queue-table">
+          <thead>
+            <tr><th>#</th><th>文件</th><th>状态</th><th>进度</th><th>说明</th><th>操作</th></tr>
+          </thead>
+          <tbody id="queueBody"></tbody>
+        </table>
+        <p class="hint">串行执行；单条失败不影响后续；同名文件自动加序号，不覆盖已有项目。</p>
+      </section>
 
-        <div class="export-log" id="exportLog"></div>
+      <section class="tab-panel" id="panel-settings">
+        <div class="settings-grid">
+          <div class="panel">
+            <h2>转写</h2>
+            <label class="field">
+              <span>模型档位</span>
+              <select id="setModel"></select>
+            </label>
+            <label class="field">
+              <span>语言</span>
+              <input id="setLanguage" placeholder="en">
+            </label>
+            <div class="field-row">
+              <label class="field"><span>每行字符上限</span><input id="setMaxChars" type="number" min="10" max="80"></label>
+              <label class="field"><span>最大行数</span><input id="setMaxLines" type="number" min="1" max="3"></label>
+            </div>
+            <div class="field-row">
+              <label class="field"><span>CPS 上限</span><input id="setMaxCps" type="number" min="8" max="40"></label>
+              <label class="field"><span>停顿阈值 (秒)</span><input id="setPause" type="number" step="0.05" min="0.1" max="2"></label>
+            </div>
+            <p class="hint" id="asrStatus"></p>
+          </div>
 
-        <div class="table-wrap">
-          <table class="cue-table">
-            <thead>
-              <tr>
-                <th class="col-idx">#</th>
-                <th class="col-time">开始</th>
-                <th class="col-time">结束</th>
-                <th>文本</th>
-              </tr>
-            </thead>
-            <tbody id="cueBody"></tbody>
-          </table>
+          <div class="panel">
+            <h2>翻译通道</h2>
+            <label class="field">
+              <span>通道</span>
+              <select id="setChannel"></select>
+            </label>
+            <div class="channel-list" id="channelList"></div>
+            <div class="online-box" id="onlineBox">
+              <label class="field"><span>Base URL</span><input id="setBaseUrl" placeholder="http://127.0.0.1:11434/v1"></label>
+              <label class="field"><span>模型</span><input id="setOnlineModel" placeholder="qwen2.5:7b"></label>
+              <label class="field"><span>API Key（仅存本机）</span><input id="setApiKey" type="password" placeholder="留空表示无需密钥"></label>
+              <p class="warn">启用后字幕文本会发送到上述地址；云端 API 会离开本机。密钥不会写入日志。</p>
+            </div>
+            <div class="row">
+              <button class="btn ghost" id="btnSetupOpus">下载并转换离线模型</button>
+            </div>
+            <p class="hint" id="opusStatus"></p>
+          </div>
+
+          <div class="panel">
+            <h2>保存</h2>
+            <p class="hint">所有设置写入本地 SQLite，下次启动自动生效。</p>
+            <button class="btn" id="btnSaveSettings">保存设置</button>
+            <p class="hint" id="settingsHint"></p>
+          </div>
         </div>
-      </div>
+      </section>
+
+      <section class="tab-panel" id="panel-glossary">
+        <div class="panel-head">
+          <h2>术语表</h2>
+          <p class="hint">翻译时先替换为占位符再回填，保证专有名词不被意译。</p>
+        </div>
+        <div class="glossary-form">
+          <input id="glossSource" placeholder="英文术语">
+          <input id="glossTarget" placeholder="中文译名">
+          <input id="glossNote" placeholder="备注（可选）">
+          <button class="btn" id="btnGlossSave">添加</button>
+        </div>
+        <table class="queue-table">
+          <thead><tr><th>英文</th><th>中文</th><th>备注</th><th></th></tr></thead>
+          <tbody id="glossBody"></tbody>
+        </table>
+      </section>
     </main>
   </div>
 </div>

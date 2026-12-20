@@ -1,0 +1,35 @@
+"""批量队列接口：多文件串行入队、状态查询、全部取消。"""
+from __future__ import annotations
+
+from flask import Blueprint, jsonify, request
+
+from ..core import db
+from ..core.pipeline import JobManager, batch_state, submit_batch
+from .common import error, json_body
+
+bp = Blueprint("batch", __name__)
+
+
+@bp.post("/api/batch")
+def batch_submit():
+    body = json_body()
+    paths = body.get("paths")
+    if not isinstance(paths, list) or not paths:
+        return error("需要 paths 数组")
+    cfg = db.get_settings()
+    result = submit_batch(
+        [str(p) for p in paths],
+        model_size=str(body.get("model_size") or cfg.get("asr_model")),
+        language=str(body.get("language") or cfg.get("language") or "en"),
+    )
+    return jsonify(result), 202
+
+
+@bp.get("/api/batch")
+def batch_get():
+    return jsonify(batch_state(request.args.get("batch_id")))
+
+
+@bp.post("/api/batch/cancel")
+def batch_cancel():
+    return jsonify({"cancelled": JobManager.instance().cancel_all()})

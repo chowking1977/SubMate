@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from flask import Flask
 
-from . import exporting, jobs, projects, system
+from . import batch, editor, exporting, jobs, projects, system
 
 
 def register_all(app: Flask) -> None:
     app.register_blueprint(system.bp)
     app.register_blueprint(projects.bp)
     app.register_blueprint(jobs.bp)
+    app.register_blueprint(editor.bp)
     app.register_blueprint(exporting.bp)
+    app.register_blueprint(batch.bp)
